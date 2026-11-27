@@ -1,13 +1,18 @@
 // Server side: it reads the database. No "server-only" marker, so the report
 // checks and scripts that run outside Next (npm run check:reports) can load it.
 import { db } from "@/lib/db";
-import { personTimeZone } from "@/lib/utils/person-time-zone";
-import { NO_HOURS, missedPunchDays, timecardHours, type HoursLine, type TimecardHours } from "./timecard-hours";
+import { NO_HOURS, timecardHours, type HoursLine, type TimecardHours } from "./timecard-hours";
 
 /**
  * Hours for many timecards at once, counted from their lines the way the
  * timecard page counts them ({@link timecardHours}), never from the saved
  * totals.
+ *
+ * <p>A day with an open missed punch is counted: the hours that have both
+ * punches, as the ADP file pays them and as these screens showed before. Only
+ * the payroll timecard page leaves that day out of its own totals, as it always
+ * has. Which of the two payroll wants is waiting on payroll (asked Nov 27);
+ * until then nothing here picks a rule.
  *
  * <p>Summed in the database: one row per timecard, day and kind of line, not
  * every line, so a period of 400 people stays a few thousand small rows.
@@ -20,7 +25,7 @@ export async function hoursForTimesheets(timesheetIds: string[]): Promise<Map<st
   const out = new Map<string, TimecardHours>();
   if (timesheetIds.length === 0) return out;
 
-  const [groups, exceptions, sheets] = await Promise.all([
+  const [groups, sheets] = await Promise.all([
     db.workSegment.groupBy({
       by: ["timesheetId", "segmentDate", "segmentType", "payBucket", "payBucketOverride", "payCodeId", "isPaid"],
       where: { timesheetId: { in: timesheetIds } },
@@ -29,15 +34,11 @@ export async function hoursForTimesheets(timesheetIds: string[]): Promise<Map<st
       // ADP file both count it exactly.
       _sum: { durationSeconds: true },
     }),
-    db.exception.findMany({
-      where: { timesheetId: { in: timesheetIds }, resolvedAt: null, exceptionType: "MISSING_PUNCH" },
-      select: { timesheetId: true, exceptionType: true, occurredAt: true },
-    }),
     db.timesheet.findMany({
       where: { id: { in: timesheetIds } },
       select: {
         id: true,
-        employee: { select: { tenantId: true, timeZone: true, site: { select: { timezone: true } } } },
+        employee: { select: { tenantId: true } },
       },
     }),
   ]);
@@ -69,17 +70,8 @@ export async function hoursForTimesheets(timesheetIds: string[]): Promise<Map<st
     linesBySheet.set(g.timesheetId, list);
   }
 
-  const exceptionsBySheet = new Map<string, { exceptionType: string; occurredAt: Date }[]>();
-  for (const e of exceptions) {
-    const list = exceptionsBySheet.get(e.timesheetId) ?? [];
-    list.push(e);
-    exceptionsBySheet.set(e.timesheetId, list);
-  }
-
-  for (const s of sheets) {
-    const skip = missedPunchDays(exceptionsBySheet.get(s.id) ?? [], personTimeZone(s.employee));
-    out.set(s.id, timecardHours(linesBySheet.get(s.id) ?? [], skip));
-  }
+  const noDaysLeftOut: ReadonlySet<string> = new Set();
+  for (const s of sheets) out.set(s.id, timecardHours(linesBySheet.get(s.id) ?? [], noDaysLeftOut));
   for (const id of timesheetIds) if (!out.has(id)) out.set(id, NO_HOURS);
   return out;
 }

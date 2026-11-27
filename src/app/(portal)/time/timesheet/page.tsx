@@ -11,8 +11,7 @@ import {
   type TimesheetStatusValue,
 } from "@/lib/state-machines/labels";
 import { hoursForTimesheets } from "@/lib/payroll/timecard-hours.server";
-import { NO_HOURS, missedPunchDays } from "@/lib/payroll/timecard-hours";
-import { personTimeZone } from "@/lib/utils/person-time-zone";
+import { NO_HOURS } from "@/lib/payroll/timecard-hours";
 
 /**
  * My Timesheet, as the portal design's timecard grid (Template C).
@@ -85,7 +84,6 @@ export default async function TimesheetPage({
           },
           dayReasons: { include: { reasonCode: { select: { code: true, label: true } } } },
           exceptions: { where: { resolvedAt: null } },
-          employee: { select: { timeZone: true, site: { select: { timezone: true } } } },
         },
       })
     : null;
@@ -141,8 +139,6 @@ export default async function TimesheetPage({
           reasonCode: { code: dr.reasonCode.code, label: dr.reasonCode.label },
         })),
         hours: hours.get(rawDetail.id) ?? NO_HOURS,
-        // Days an open missed punch leaves out of the totals, as on HR's timecard.
-        skipDays: [...missedPunchDays(rawDetail.exceptions, personTimeZone(rawDetail.employee))],
         exceptionCount: rawDetail.exceptions.length,
       }
     : null;

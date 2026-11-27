@@ -19,7 +19,10 @@
  *       in {@code notPaid}, so a report can say those hours carry no pay. The
  *       ADP file leaves them out.</li>
  *   <li>Meal premium is pay, not hours worked: kept out of Regular and Total.</li>
- *   <li>A day with an open missed punch is left out until the punch is fixed.</li>
+ *   <li>A day with an open missed punch: the caller says which days to leave
+ *       out. The payroll timecard page leaves them out, as it always has; every
+ *       other screen counts them, as the ADP file pays them (waiting on payroll,
+ *       Nov 27).</li>
  * </ul>
  *
  * <p>Pure: no database, safe in the browser. The server side reader is

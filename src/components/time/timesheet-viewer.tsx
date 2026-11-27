@@ -84,8 +84,6 @@ export interface TimesheetDetailData {
   }[];
   /** The period's hours as the timecard shows them (lib/payroll/timecard-hours). */
   hours: TimecardHours;
-  /** Days an open missed punch leaves out of the totals (yyyy-MM-dd). */
-  skipDays: string[];
   exceptionCount: number;
 }
 
@@ -409,12 +407,7 @@ export function TimesheetViewer({
   const summarySub = detail
     ? `${periodLabel} · ${minutesToHoursDecimal(detail.hours.reg)} reg · ` +
       `${minutesToHoursDecimal(detail.hours.ot)} OT · ` +
-      `${minutesToHoursDecimal(detail.hours.dt)} DT` +
-      (detail.skipDays.length === 0
-        ? ""
-        : detail.skipDays.length === 1
-          ? " · 1 day with a missed punch is not counted"
-          : ` · ${detail.skipDays.length} days with a missed punch are not counted`)
+      `${minutesToHoursDecimal(detail.hours.dt)} DT`
     : "";
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -872,7 +865,7 @@ function WeekSummary({
 }) {
   // Each week counted with the period's own rule, so the weeks add up to
   // the Totals of the pay code view.
-  const skip = new Set(detail.skipDays);
+  const skip: ReadonlySet<string> = new Set();
   const perWeek = weeks.map((week) => {
     const h = timecardHours(
       detail.segments.filter((s) => {
