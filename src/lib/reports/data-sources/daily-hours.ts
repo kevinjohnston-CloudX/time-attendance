@@ -14,6 +14,7 @@ import { snapToLocalTime } from "@/lib/utils/date";
 import { codePaidUnder, overtimeCodesOf } from "../overtime-pay-code";
 import { rateInEffect } from "@/lib/pay-rates";
 import { dateFormat } from "@/lib/utils/date-format";
+import { byRoundedTime } from "@/lib/utils/punch-order";
 
 const fieldMap: FieldMap = {
   employeeName:  { prismaPath: "timesheet.employee.user.name",       type: "string" },
@@ -666,6 +667,8 @@ async function fillClockTimes(dayMap: Map<string, DayRow>) {
     select: { employeeId: true, punchType: true, roundedTime: true },
     orderBy: { roundedTime: "asc" },
   });
+  // A clock out before a clock in at the same minute (punch-order).
+  punches.sort(byRoundedTime);
   const byEmployee = new Map<string, typeof punches>();
   for (const p of punches) {
     const list = byEmployee.get(p.employeeId) ?? [];

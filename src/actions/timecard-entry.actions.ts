@@ -27,6 +27,7 @@ import { assertLeaveTypeAllowed, assertPayCodeAllowed, availabilityFor, leaveTyp
 import { splitNote, useFirstPieces } from "@/lib/engines/leave-use-first";
 import { clockAt, dayAt, hoursLabel, noteTimecardChange } from "@/lib/timecards/change-note";
 import { dateFormat } from "@/lib/utils/date-format";
+import { byPunchTime } from "@/lib/utils/punch-order";
 
 /** A pay code by its name, for a change note. */
 async function payCodeLabel(payCodeId: string | null | undefined): Promise<string | null> {
@@ -787,11 +788,13 @@ export const addManualHoursEntry = withRBAC(
       const tz = personTimeZone(ts.employee, "UTC");
       const dayStart = snapToLocalTime("00:00", date, tz);
       const nextDay = new Date(dayStart.getTime() + 86_400_000);
-      const entered = await db.punch.findMany({
+      // In order, a clock out before a clock in at the same minute: the
+      // entries here meet end to start (punch-order).
+      const entered = (await db.punch.findMany({
         where: { timesheetId, hoursOnly: true, isApproved: true, correctedById: null, punchTime: { gte: dayStart, lt: new Date(nextDay.getTime() + 86_400_000) } },
         orderBy: { punchTime: "asc" },
         select: { punchType: true, punchTime: true, payCodeId: true },
-      });
+      })).sort(byPunchTime);
       const defaultCode = ts.employee.ruleSet.defaultPayCodeId ?? null;
       const existing = entered.flatMap((p, i) => {
         if (p.punchType !== "CLOCK_IN" || p.punchTime >= nextDay) return [];

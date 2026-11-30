@@ -14,6 +14,8 @@
  * hours). Leave lines, and salary or auto-pay hours (from midnight, no punch),
  * have none; their code is the day's code.
  */
+import { byRoundedTime } from "@/lib/utils/punch-order";
+
 export type ShiftPunch = { id: string; punchType: string; roundedTime: Date };
 
 export function shiftClockIn(
@@ -25,7 +27,7 @@ export function shiftClockIn(
   const at = line.startTime.getTime();
   const before = punches
     .filter((p) => p.roundedTime.getTime() <= at && (p.punchType === "CLOCK_IN" || p.punchType === "CLOCK_OUT"))
-    .sort((a, b) => b.roundedTime.getTime() - a.roundedTime.getTime());
+    .sort((a, b) => byRoundedTime(b, a)); // latest first: a clock in at a clock out's minute starts this line
   const last = before[0];
   if (!last || last.punchType !== "CLOCK_IN") return null; // the shift ended before this line
   if (at - last.roundedTime.getTime() > 24 * 60 * 60 * 1000) return null;
@@ -39,7 +41,7 @@ export function shiftClockIn(
  */
 export function openClockInOnDay(dayStart: Date, punches: ShiftPunch[]): string | null {
   const dayEnd = dayStart.getTime() + 24 * 60 * 60 * 1000;
-  const sorted = [...punches].sort((a, b) => a.roundedTime.getTime() - b.roundedTime.getTime());
+  const sorted = [...punches].sort(byRoundedTime);
   for (let i = sorted.length - 1; i >= 0; i--) {
     const p = sorted[i];
     if (p.punchType !== "CLOCK_IN") continue;
