@@ -187,6 +187,74 @@ export async function validateBalanceForApproval(leaveRequestId: string): Promis
   const used      = balance?.usedSeconds    ?? 0;
   const projected = current - durationSeconds;
 
+  const { employee, policy } = await leavePolicyFor(employeeId, leaveTypeId);
+
+  const fmt = (seconds: number) => `${secondsToHours(Math.abs(seconds))}h`;
+
+  // ── Annual usage cap check ──────────────────────────────────────────────────
+  if (policy) {
+    const basisDate =
+      policy.serviceMonthBasis === "ADJUSTED_HIRE_DATE" ? (employee.adjustedHireDate ?? employee.hireDate) :
+      policy.serviceMonthBasis === "TITLE_CHANGE_DATE"  ? (employee.titleChangeDate  ?? employee.hireDate) :
+      policy.serviceMonthBasis === "ORIENTATION_DATE"   ? (employee.orientationDate  ?? employee.hireDate) :
+      policy.serviceMonthBasis === "USER_DATE_2"        ? (employee.userDate2        ?? employee.hireDate) :
+      employee.hireDate;
+
+    if (basisDate) {
+      const tenureMonths = differenceInMonths(startDate, basisDate);
+      const sortedRules  = [...policy.rules].sort((a, b) => a.minTenureMonths - b.minTenureMonths);
+      const tier = sortedRules.findLast(
+        (r) => r.minTenureMonths <= tenureMonths &&
+               (r.maxTenureMonths === null || tenureMonths < r.maxTenureMonths)
+      );
+
+      if (tier?.maxAnnualHours != null) {
+        const cap           = hoursToSeconds(tier.maxAnnualHours);
+        const projectedUsed = used + durationSeconds;
+        if (projectedUsed > cap) {
+          throw new Error(
+            `Annual usage limit: approving this request would bring total usage to ${fmt(projectedUsed)} this year, exceeding the ${tier.maxAnnualHours}h annual maximum for this leave type.`
+          );
+        }
+      }
+    }
+  }
+
+  // ── Borrow / negative balance check ────────────────────────────────────────
+  const short = borrowShortfall(policy, current, durationSeconds);
+  if (short === "NO_BORROWING") {
+    throw new Error(
+      `Insufficient balance: employee has ${fmt(current)} available but this request requires ${fmt(durationSeconds)}. Borrowing against future accruals is not enabled for this leave type.`
+    );
+  }
+  if (short) {
+    throw new Error(
+      `Insufficient balance: approving this request would leave the employee ${fmt(-projected)} in deficit, exceeding the ${short.limitHours}h borrow limit.`
+    );
+  }
+}
+
+/**
+ * Whether taking `seconds` from a balance of `current` goes further below zero
+ * than the person's leave policy lets it: null when it is covered, or within
+ * what the policy lets a balance borrow; NO_BORROWING when the policy (or no
+ * policy) lets it borrow nothing; otherwise the policy's limit in hours.
+ */
+function borrowShortfall(
+  policy: Pick<PolicyForValidation, "allowNegativeBalance" | "maxNegativeHours"> | null,
+  current: number,
+  seconds: number,
+): null | "NO_BORROWING" | { limitHours: number } {
+  const projected = current - seconds;
+  if (projected >= 0) return null;
+  if (!(policy?.allowNegativeBalance ?? false)) return "NO_BORROWING";
+  const limitHours = policy?.maxNegativeHours ?? null;
+  if (limitHours !== null && projected < -hoursToSeconds(limitHours)) return { limitHours };
+  return null;
+}
+
+/** The leave policy that applies to a person for one leave type: their pay category's, then their site's. */
+async function leavePolicyFor(employeeId: string, leaveTypeId: string) {
   const employee = await db.employee.findUniqueOrThrow({
     where: { id: employeeId },
     select: {
@@ -246,58 +314,67 @@ export async function validateBalanceForApproval(leaveRequestId: string): Promis
     });
     if (siteRow) policy = siteRow.ptoPolicy;
   }
+  return { employee, policy };
+}
 
-  const fmt = (seconds: number) => `${secondsToHours(Math.abs(seconds))}h`;
+/** "8 hours", "1 hour", "0.5 hours". */
+function hoursText(seconds: number): string {
+  const h = secondsToHours(seconds);
+  return `${h} ${h === 1 ? "hour" : "hours"}`;
+}
 
-  // ── Annual usage cap check ──────────────────────────────────────────────────
-  if (policy) {
-    const basisDate =
-      policy.serviceMonthBasis === "ADJUSTED_HIRE_DATE" ? (employee.adjustedHireDate ?? employee.hireDate) :
-      policy.serviceMonthBasis === "TITLE_CHANGE_DATE"  ? (employee.titleChangeDate  ?? employee.hireDate) :
-      policy.serviceMonthBasis === "ORIENTATION_DATE"   ? (employee.orientationDate  ?? employee.hireDate) :
-      policy.serviceMonthBasis === "USER_DATE_2"        ? (employee.userDate2        ?? employee.hireDate) :
-      employee.hireDate;
+/**
+ * Sick leave entered straight onto a timecard is held to the balance, as a
+ * request is when HR approves it (ticket 82791). Add time with a leave code
+ * and the timecard's leave entry save leave already approved, so they never
+ * met that check: 8 hours of Sick Leave went on for someone in California
+ * with none left, under a policy that lets sick leave borrow nothing. Follows
+ * the person's leave policy the same way approval does.
+ *
+ * <p>Sick leave only for now. Most PTO policies let a balance go below zero
+ * up to a limit, and whether the timecard should follow that limit or stop at
+ * zero is payroll's to decide.
+ *
+ * <p>Read through `tx`, so a day split across balances sees what the pieces
+ * before it took.
+ */
+export async function assertTimecardLeaveCovered(
+  tx: Prisma.TransactionClient,
+  o: { employeeId: string; leaveTypeId: string; date: Date; seconds: number },
+): Promise<void> {
+  const type = await tx.leaveType.findUnique({
+    where: { id: o.leaveTypeId },
+    select: { name: true, category: true, accrualTracked: true },
+  });
+  if (!type || type.category !== "SICK" || !type.accrualTracked) return;
 
-    if (basisDate) {
-      const tenureMonths = differenceInMonths(startDate, basisDate);
-      const sortedRules  = [...policy.rules].sort((a, b) => a.minTenureMonths - b.minTenureMonths);
-      const tier = sortedRules.findLast(
-        (r) => r.minTenureMonths <= tenureMonths &&
-               (r.maxTenureMonths === null || tenureMonths < r.maxTenureMonths)
-      );
+  // The year it comes off (postLeaveUsage), and a year not opened yet with
+  // what it will open with, as at approval.
+  const accrualYear = getYear(o.date);
+  const balance = await tx.leaveBalance.findUnique({
+    where: { employeeId_leaveTypeId_accrualYear: { employeeId: o.employeeId, leaveTypeId: o.leaveTypeId, accrualYear } },
+    select: { balanceSeconds: true },
+  });
+  const ahead = accrualYear > new Date().getUTCFullYear()
+    ? await pendingCarrySeconds(o.employeeId, o.leaveTypeId, accrualYear)
+    : 0;
+  const available = (balance?.balanceSeconds ?? 0) + ahead;
 
-      if (tier?.maxAnnualHours != null) {
-        const cap           = hoursToSeconds(tier.maxAnnualHours);
-        const projectedUsed = used + durationSeconds;
-        if (projectedUsed > cap) {
-          throw new Error(
-            `Annual usage limit: approving this request would bring total usage to ${fmt(projectedUsed)} this year, exceeding the ${tier.maxAnnualHours}h annual maximum for this leave type.`
-          );
-        }
-      }
-    }
-  }
+  const { policy } = await leavePolicyFor(o.employeeId, o.leaveTypeId);
+  const short = borrowShortfall(policy, available, o.seconds);
+  if (!short) return;
 
-  // ── Borrow / negative balance check ────────────────────────────────────────
-  if (projected >= 0) return;
-
-  const allowBorrow = policy?.allowNegativeBalance ?? false;
-  const maxNegHours = policy?.maxNegativeHours     ?? null;
-
-  if (!allowBorrow) {
+  const entry = hoursText(o.seconds);
+  if (short === "NO_BORROWING") {
     throw new Error(
-      `Insufficient balance: employee has ${fmt(current)} available but this request requires ${fmt(durationSeconds)}. Borrowing against future accruals is not enabled for this leave type.`
+      available > 0
+        ? `Not enough ${type.name}. This person has ${hoursText(available)} available, so ${entry} can't be added. Nothing was saved.`
+        : `Not enough ${type.name}. This person has no ${type.name} hours available, so ${entry} can't be added. Nothing was saved.`,
     );
   }
-
-  if (maxNegHours !== null) {
-    const maxNeg = hoursToSeconds(maxNegHours);
-    if (projected < -maxNeg) {
-      throw new Error(
-        `Insufficient balance: approving this request would leave the employee ${fmt(-projected)} in deficit, exceeding the ${maxNegHours}h borrow limit.`
-      );
-    }
-  }
+  throw new Error(
+    `Not enough ${type.name}. This person's leave policy lets the balance go no more than ${hoursText(hoursToSeconds(short.limitHours))} below zero, so ${entry} can't be added. Nothing was saved.`,
+  );
 }
 
 export async function submitLeaveRequestCore(

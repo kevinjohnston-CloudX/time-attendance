@@ -28,6 +28,7 @@ import { splitNote, useFirstPieces } from "@/lib/engines/leave-use-first";
 import { clockAt, dayAt, hoursLabel, noteTimecardChange } from "@/lib/timecards/change-note";
 import { dateFormat } from "@/lib/utils/date-format";
 import { byPunchTime } from "@/lib/utils/punch-order";
+import { assertTimecardLeaveCovered } from "@/lib/services/leave.service";
 
 /** A pay code by its name, for a change note. */
 async function payCodeLabel(payCodeId: string | null | undefined): Promise<string | null> {
@@ -62,6 +63,9 @@ async function createTimecardLeave(
   const now = new Date();
   const created = [];
   for (const piece of pieces) {
+    // Sick leave past what the person has is refused before anything is
+    // saved, as a request is at approval (ticket 82791).
+    await assertTimecardLeaveCovered(tx, { employeeId: o.employeeId, leaveTypeId: piece.leaveTypeId, date: o.date, seconds: piece.seconds });
     const req = await tx.leaveRequest.create({
       data: {
         employeeId: o.employeeId,
