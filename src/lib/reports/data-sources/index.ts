@@ -18,7 +18,7 @@ import { scansNotRecordedSource } from "./scans-not-recorded";
 import { attendanceSummarySource, hoursToDateSource, weeklyOvertimeSource } from "./calculated";
 import { daysOf, REPORT_ZONE, todayIn } from "../period";
 import { spreadAcross } from "../across";
-import { groupRows, type ReportGroups } from "../grouping";
+import { groupRows, summarize, type ReportGroups } from "../grouping";
 import { resolveMovingPayPeriod, tenantWeekStart } from "../moving-period";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -171,19 +171,29 @@ function withGroups(def: DataSourceDefinition): DataSourceDefinition {
       const groupSort = groupBy
         .filter((id) => !config.sortBy.some((s) => s.field === id))
         .map((field) => ({ field, direction: "asc" as const }));
-      const result = await def.execute({ ...config, sortBy: [...groupSort, ...config.sortBy] }, tenantId, ctx);
+      // Totals only reads every row, however few lines it shows: its lines
+      // are the totals, and a total of the first 100 rows is no total.
+      const summary = !!config.layout?.summary && groupBy.length > 0;
+      const limit = summary ? ACROSS_SOURCE_ROWS : config.limit;
+      const result = await def.execute({ ...config, limit, sortBy: [...groupSort, ...config.sortBy] }, tenantId, ctx);
       const totalOf = new Map(def.columns.map((c) => [c.id, c.total]));
+      const columns = result.columns.map((c) => ({ ...c, total: c.total ?? totalOf.get(c.id) }));
       const grouped = groupRows(
         result.rows,
-        result.columns.map((c) => ({ ...c, total: c.total ?? totalOf.get(c.id) })),
+        columns,
         groupBy,
         {
-          complete: !result.truncated && !(config.limit && result.rows.length >= config.limit),
+          complete: !result.truncated && !(limit && result.rows.length >= limit),
           fieldLabels: Object.fromEntries(def.columns.map((c) => [c.id, c.label])),
           groupOrder: Object.fromEntries(def.columns.filter((c) => c.groupOrder).map((c) => [c.id, c.groupOrder!])),
           layout: config.layout,
         }
       );
+      if (summary) {
+        const sum = grouped ? summarize(grouped, columns) : null;
+        if (!sum) throw new Error("This report is too large to add up. Pick fewer dates, or add a filter, then run it again.");
+        return { ...result, columns: sum.columns, rows: sum.rows, totalRows: sum.rows.length, groups: sum.groups, truncated: false };
+      }
       const cards = config.layout?.cards ? { cards: true } : {};
       return grouped ? { ...result, ...cards, rows: grouped.rows, groups: grouped.groups } : { ...result, ...cards };
     },

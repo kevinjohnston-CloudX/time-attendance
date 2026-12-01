@@ -4,7 +4,7 @@ import { dateFormat } from "@/lib/utils/date-format";
 const PdfPrinter = require("pdfmake");
 import type { Content, TableCell, TDocumentDefinitions, TFontDictionary } from "pdfmake/interfaces";
 import type { ReportResult } from "../data-sources";
-import { signers, type Signature } from "../grouping";
+import { signers, totalLabel, type Signature } from "../grouping";
 
 const fonts: TFontDictionary = {
   Helvetica: {
@@ -167,7 +167,7 @@ export async function generatePdf(
       } else if (cut) {
         return;
       } else if (line.kind === "subtotal") {
-        body.push(totalRow(`Total for ${line.label}`, line.values, "#fafafa"));
+        body.push(totalRow(totalLabel(line, result.groups?.summary), line.values, "#fafafa"));
       } else if (line.kind === "total") {
         // Printed a page per group, the grand total gets a page of its own,
         // or it reads as the last person's under their signature.
@@ -175,7 +175,7 @@ export async function generatePdf(
           flush();
           breakBefore = true;
         }
-        body.push(totalRow("Grand total", line.values, "#f4f4f5"));
+        body.push(totalRow(totalLabel(line, result.groups?.summary), line.values, "#f4f4f5"));
       } else {
         // A page break still waiting for its first row carries over the signature.
         const pending = body.length === 0 && breakBefore;

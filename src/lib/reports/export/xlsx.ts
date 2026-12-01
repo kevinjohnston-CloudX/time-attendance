@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import type { ReportResult } from "../data-sources";
 import { cellValue, isHoursColumn, isMoneyColumn } from "../cell";
-import { signers, type Signature } from "../grouping";
+import { signers, totalLabel, type Signature } from "../grouping";
 
 export async function generateXlsx(
   result: ReportResult,
@@ -100,11 +100,11 @@ export async function generateXlsx(
         if (line.newPage) sheet.lastRow?.addPageBreak();
         const r = sheet.addRow({ [result.columns[0].id]: `${line.fieldLabel}: ${line.label}` });
         r.font = { bold: true, size: 10 };
-      } else if (line.kind === "subtotal") addTotal(`Total for ${line.label}`, line.values, "FFFAFAFA");
+      } else if (line.kind === "subtotal") addTotal(totalLabel(line, groups.summary), line.values, "FFFAFAFA");
       else if (line.kind === "total") {
         // A page per group: the grand total on a page of its own, as in the PDF.
         if (groups.lines.some((l) => l.kind === "group" && l.newPage)) sheet.lastRow?.addPageBreak();
-        addTotal("Grand total", line.values, "FFF4F4F5");
+        addTotal(totalLabel(line, groups.summary), line.values, "FFF4F4F5");
       }
       else addSignature(line.signature);
     }

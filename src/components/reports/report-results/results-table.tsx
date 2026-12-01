@@ -3,7 +3,7 @@
 import { EmptyState, Table, TableFooter, TBody, TD, TFoot, TH, THead, TR } from "@/components/ui";
 import { Loader2, SearchX } from "lucide-react";
 import { cellText, displayText } from "@/lib/reports/cell";
-import { signers, type ReportGroups, type Signature } from "@/lib/reports/grouping";
+import { signers, totalLabel, type ReportGroups, type Signature } from "@/lib/reports/grouping";
 import phone from "../reports-phone.module.css";
 
 interface Column {
@@ -88,7 +88,7 @@ export function ResultsTable({
                   );
                 if (line.kind === "group") return <GroupRow key={i} line={line} span={columns.length} />;
                 if (line.kind === "subtotal")
-                  return <TotalRow key={i} label={`Total for ${line.label}`} values={line.values} columns={columns} indent={line.level} />;
+                  return <TotalRow key={i} label={totalLabel(line, groups.summary)} values={line.values} columns={columns} indent={line.level} />;
                 if (line.kind === "signature") return <SignatureRow key={i} signature={line.signature} span={columns.length} />;
                 return null;
               })
@@ -98,7 +98,7 @@ export function ResultsTable({
         </TBody>
         {grand && (
           <TFoot>
-            <TotalRow label="Grand total" values={grand.values} columns={columns} indent={0} />
+            <TotalRow label={totalLabel(grand, groups?.summary)} values={grand.values} columns={columns} indent={0} />
           </TFoot>
         )}
       </Table>
