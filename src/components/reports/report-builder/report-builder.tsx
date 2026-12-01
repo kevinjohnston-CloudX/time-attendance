@@ -160,6 +160,7 @@ export function ReportBuilder({
         saved?.layout?.pageBreak ||
         saved?.layout?.signature ||
         saved?.layout?.cards ||
+        saved?.layout?.summary ||
         saved?.across
     )
   );
@@ -220,8 +221,12 @@ export function ReportBuilder({
   const readyFilters = filters.filter(isFilterReady);
   // A new page only for a field still grouped by; nothing at all when nothing is set.
   const pageBreak = layout.pageBreak && groupBy.includes(layout.pageBreak) ? layout.pageBreak : undefined;
+  // Totals only needs a group to total.
+  const totalsOnly = !!layout.summary && groupBy.length > 0;
   const printLayout =
-    pageBreak || layout.signature || layout.cards ? { pageBreak, signature: layout.signature, cards: layout.cards } : undefined;
+    pageBreak || layout.signature || layout.cards || totalsOnly
+      ? { pageBreak, signature: layout.signature, cards: layout.cards, ...(totalsOnly ? { summary: true } : {}) }
+      : undefined;
   const config = { columns: selectedColumns, filters: readyFilters, dateRange, groupBy, sortBy, layout: printLayout, across };
   const configKey = JSON.stringify([dataSource, config]);
   const stale = previewResult !== null && previewedWith !== configKey;
@@ -370,7 +375,7 @@ export function ReportBuilder({
   }
 
   const moreCount =
-    groupBy.length + sortBy.length + (pageBreak ? 1 : 0) + (layout.signature ? 1 : 0) + (layout.cards ? 1 : 0) + (across ? 1 : 0);
+    groupBy.length + sortBy.length + (pageBreak ? 1 : 0) + (layout.signature ? 1 : 0) + (layout.cards ? 1 : 0) + (totalsOnly ? 1 : 0) + (across ? 1 : 0);
   const labelOf = (id: string) => currentSource?.columns.find((c) => c.id === id)?.label ?? id;
   const datesMatter = reportUsesDates(dataSource, { columns: selectedColumns, filters: readyFilters, sortBy });
   const summary = [
@@ -477,7 +482,8 @@ export function ReportBuilder({
 
               <RailSection
                 title="Filters"
-                meta={readyFilters.length ? `${readyFilters.length} on` : undefined}
+                hint="Narrow the report to the employees and days you need."
+                meta={readyFilters.length ? `${readyFilters.length} applied` : undefined}
               >
                 <FilterBuilder
                   filterFields={currentSource.filters}
@@ -491,7 +497,7 @@ export function ReportBuilder({
                 <ColumnPicker columns={currentSource.columns} selected={selectedColumns} onChange={setSelectedColumns} />
               </RailSection>
 
-              <RailSection title="How it looks" hint="Pick one, then fine tune it below if you need to.">
+              <RailSection title="Layout" hint="Pick one, then adjust it below if you need to.">
                 <LayoutPresets
                   columns={currentSource.columns}
                   groupable={currentSource.groupableFields}
@@ -515,13 +521,14 @@ export function ReportBuilder({
                 >
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span style={{ font: "var(--weight-semibold) 14px/20px var(--font-sans)", color: "var(--text-primary)" }}>
-                      More layout options
+                      Grouping, sorting and printing
                     </span>
                     <span style={{ font: "var(--type-body2)", color: "var(--text-tertiary)" }}>
                       {moreCount > 0
                         ? [
                             across && `a column for each ${labelOf(across.field).toLowerCase()}`,
                             groupBy.length && `grouped by ${groupBy.map(labelOf).join(", then ")}`,
+                            totalsOnly && "totals only",
                             sortBy.length && `sorted by ${sortBy.map((s) => labelOf(s.field)).join(", then ")}`,
                             pageBreak && `a page for each ${labelOf(pageBreak).toLowerCase()}`,
                             layout.cards && "rows as cards",
@@ -530,7 +537,7 @@ export function ReportBuilder({
                             .filter(Boolean)
                             .join(", ")
                             .replace(/^./, (c) => c.toUpperCase())
-                        : "Groups and totals, order, columns across, pages and signature lines."}
+                        : "Groups and totals, row order, columns across, page breaks and signature lines."}
                     </span>
                   </span>
                   <ChevronDown
@@ -556,6 +563,8 @@ export function ReportBuilder({
                       onGroupByChange={setGroupBy}
                       sortBy={sortBy}
                       onSortByChange={setSortBy}
+                      summary={totalsOnly}
+                      onSummaryChange={(on) => setLayout((l) => ({ ...l, summary: on || undefined }))}
                     />
                     <div className="mt-5 pt-5" style={{ borderTop: "1px solid var(--stroke-divider)" }}>
                       <PrintLayoutConfig
