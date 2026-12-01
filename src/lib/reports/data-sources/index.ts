@@ -174,7 +174,11 @@ function withGroups(def: DataSourceDefinition): DataSourceDefinition {
       // Totals only reads every row, however few lines it shows: its lines
       // are the totals, and a total of the first 100 rows is no total.
       const summary = !!config.layout?.summary && groupBy.length > 0;
-      const limit = summary ? ACROSS_SOURCE_ROWS : config.limit;
+      // A grid of columns across reads every line to combine them anyway, so
+      // its totals are worked out on all of them and a preview of its first
+      // rows still ends with the true totals and each day's headcount.
+      const acrossAll = !summary && !!config.across && !!config.limit;
+      const limit = summary || acrossAll ? ACROSS_SOURCE_ROWS : config.limit;
       const result = await def.execute({ ...config, limit, sortBy: [...groupSort, ...config.sortBy] }, tenantId, ctx);
       const totalOf = new Map(def.columns.map((c) => [c.id, c.total]));
       const columns = result.columns.map((c) => ({ ...c, total: c.total ?? totalOf.get(c.id) }));
@@ -194,10 +198,44 @@ function withGroups(def: DataSourceDefinition): DataSourceDefinition {
         if (!sum) throw new Error("This report is too large to add up. Pick fewer dates, or add a filter, then run it again.");
         return { ...result, columns: sum.columns, rows: sum.rows, totalRows: sum.rows.length, groups: sum.groups, truncated: false };
       }
+      if (acrossAll && grouped && grouped.groups.totalsShown && grouped.rows.length > config.limit!) {
+        const cut = cutLines(grouped.groups.lines, config.limit!);
+        const cards = config.layout?.cards ? { cards: true } : {};
+        return {
+          ...result,
+          ...cards,
+          rows: grouped.rows.slice(0, config.limit),
+          totalRows: grouped.rows.length,
+          truncated: false,
+          groups: { ...grouped.groups, lines: cut },
+        };
+      }
+      if (acrossAll && result.rows.length > config.limit! && !grouped?.groups.totalsShown) {
+        return { ...result, rows: result.rows.slice(0, config.limit), totalRows: result.rows.length, truncated: true };
+      }
       const cards = config.layout?.cards ? { cards: true } : {};
       return grouped ? { ...result, ...cards, rows: grouped.rows, groups: grouped.groups } : { ...result, ...cards };
     },
   };
+}
+
+/**
+ * A grouped report's lines cut to its first `limit` rows, keeping the grand
+ * total of every row. Everything after the cut goes, so a group the cut runs
+ * through has no subtotal rather than one of only part of it.
+ */
+function cutLines(lines: ReportGroups["lines"], limit: number): ReportGroups["lines"] {
+  const out: ReportGroups["lines"] = [];
+  let rows = 0;
+  for (const line of lines) {
+    if (line.kind === "total") out.push(line);
+    else if (rows >= limit) continue;
+    else if (line.kind === "row") {
+      out.push(line);
+      rows++;
+    } else out.push(line);
+  }
+  return out;
 }
 
 /** How many lines a report spread across columns may read before it is combined. */

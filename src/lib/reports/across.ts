@@ -33,8 +33,9 @@ interface Column {
   spread?: boolean;
 }
 
+// "Sun, Nov 22": on a grid of days the weekday is half of what it says.
 const SHORT_DAY = (day: string) =>
-  dateFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
+  dateFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
 
 /** The column counting a line's days worked, on a grid of days. */
 export const DAYS_WORKED = "daysWorked";

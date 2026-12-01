@@ -67,7 +67,8 @@ describe("spreadAcross", () => {
     ];
     const out = spreadAcross({ columns: cols(["employeeName", "totalMinutes"]), rows }, def, { field: "date", value: "totalMinutes" })!;
     expect(out.columns.map((c) => c.label)).toEqual([
-      "Employee", "Sep 30", "Oct 1", "Oct 2", "Oct 3", "Oct 4", "Oct 5", "Oct 6", "Oct 7", "Oct 8", "Oct 9", "Oct 10", "No date", "Days worked", "Total",
+      "Employee", "Wed, Sep 30", "Thu, Oct 1", "Fri, Oct 2", "Sat, Oct 3", "Sun, Oct 4", "Mon, Oct 5", "Tue, Oct 6",
+      "Wed, Oct 7", "Thu, Oct 8", "Fri, Oct 9", "Sat, Oct 10", "No date", "Days worked", "Total",
     ]);
   });
 
