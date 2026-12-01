@@ -1,3 +1,4 @@
+import { NOBODY, reportReach } from "@/lib/reports/reach";
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { db } from "@/lib/db";
@@ -36,11 +37,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   const session = await auth();
   const notFound = NextResponse.json({ success: false, error: "Not found" }, { status: 404 });
   if (!session?.user || session.user.isActive === false) return notFound;
-  const allowed =
-    (await userHasPermission(session.user, "REPORT_MANAGE")) ||
+  const companyWide =
     (await userHasPermission(session.user, "TIMECARD_VIEW_ANY")) ||
     (await userHasPermission(session.user, "PRESENCE_VIEW_ANY"));
-  if (!allowed) return notFound;
+  const reports = !companyWide && (await userHasPermission(session.user, "REPORT_MANAGE"));
+  if (!companyWide && !reports) return notFound;
+  // Through Reports alone: the people their reports reach, which for a
+  // Manager is their team (reach.ts), never the whole company.
+  const people = reports ? (await reportReach(session.user.id ?? "")).people : null;
+  const inTeam = people ? Prisma.sql`AND s."employeeId" IN (${Prisma.join(people.length ? people : [NOBODY])})` : Prisma.empty;
   const tenantId =
     session.user.role === "SUPER_ADMIN"
       ? (await cookies()).get(SUPER_ADMIN_TENANT_COOKIE)?.value ?? null
@@ -99,6 +104,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       AND  s."scanTime" >= ${from}
       AND  s."scanTime" <= ${to}
       ${atSites}
+      ${inTeam}
     GROUP  BY s."employeeId"
     HAVING COUNT(*) >= ${minCount}
     ORDER  BY COUNT(*) DESC, MAX(s."scanTime") DESC

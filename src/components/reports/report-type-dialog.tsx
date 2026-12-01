@@ -348,6 +348,7 @@ const STANDARD_DATES: Record<StandardReport["dates"], string> = {
 
 const FILTER_WORDS: Record<string, string> = {
   eq: "is",
+  notIn: "is none of",
   gte: "is at least",
   lte: "is at most",
   inRange: "is in the report dates",
@@ -365,11 +366,20 @@ function StandardDetail({ report, type }: { report: StandardReport; type?: Repor
     if (s.direction === "asc") return label;
     return `${label}, ${kindOf.get(s.field) === "date" ? "newest" : "highest"} first`;
   });
-  const filters = (report.filters ?? []).map((f) =>
-    [filterLabel.get(f.field) ?? f.field, FILTER_WORDS[f.operator] ?? f.operator, f.operator === "inRange" ? "" : String(f.value)]
-      .filter(Boolean)
-      .join(" ")
-  );
+  // A list the report leaves for you to pick ("Site") says so; one picked
+  // already reads as a sentence ("Attendance is Present").
+  const toPick = (report.filters ?? []).filter((f) => Array.isArray(f.value) && f.value.length === 0).map((f) => filterLabel.get(f.field) ?? f.field);
+  const filters = [
+    ...(toPick.length ? [`${toPick.join(" and ")}, picked when you open it`] : []),
+    ...(report.filters ?? [])
+      .filter((f) => !(Array.isArray(f.value) && f.value.length === 0))
+      .map((f) => {
+        const label = filterLabel.get(f.field) ?? f.field;
+        const values = Array.isArray(f.value) ? f.value.map(String) : [String(f.value)];
+        const words = f.operator === "in" ? (values.length === 1 ? "is" : "is any of") : FILTER_WORDS[f.operator] ?? f.operator;
+        return [label, words, f.operator === "inRange" ? "" : values.join(", ")].filter(Boolean).join(" ");
+      }),
+  ];
 
   return (
     <div
@@ -401,12 +411,12 @@ function StandardDetail({ report, type }: { report: StandardReport; type?: Repor
             ))}
           </span>
         </DetailRow>
-        {groups.length > 0 && <DetailRow title="Grouped by">{groups.join(", then ")}, with totals</DetailRow>}
+        {groups.length > 0 && <DetailRow title="Grouped by">{groups.join(", then ")}, with totals and headcount</DetailRow>}
         {sorts.length > 0 && <DetailRow title="Sorted by">{sorts.join(", then ")}</DetailRow>}
-        {filters.length > 0 && <DetailRow title="Filter">{filters.join(". ")}</DetailRow>}
-        {report.layout && <DetailRow title="Printed">{describePrint(report.layout, (id) => labelOf.get(id) ?? id)}</DetailRow>}
+        {filters.length > 0 && <DetailRow title={filters.length === 1 ? "Filter" : "Filters"}>{filters.join(". ")}</DetailRow>}
+        {report.layout && <DetailRow title="Layout">{describePrint(report.layout, (id) => labelOf.get(id) ?? id)}</DetailRow>}
         <DetailRow title="Built on">{dataSourceLabel(report.source)}</DetailRow>
-        <DetailRow title="In NovaTime">{report.novaTimeName}</DetailRow>
+        {report.novaTimeName && <DetailRow title="In NovaTime">{report.novaTimeName}</DetailRow>}
       </div>
     </div>
   );

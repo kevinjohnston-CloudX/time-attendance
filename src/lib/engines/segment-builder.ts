@@ -12,6 +12,7 @@ import type { MealConfig } from "@/actions/shift.actions";
 import { shiftMeal as shiftMealOf } from "@/lib/shift-meal";
 import { personTimeZone } from "@/lib/utils/person-time-zone";
 import { dateFormat } from "@/lib/utils/date-format";
+import { byPunchTime, byRoundedTime } from "@/lib/utils/punch-order";
 
 type MealPremiumRowCfg = {
   applyFromMinutes: number;    // window start relative to shift start (minutes)
@@ -808,7 +809,7 @@ export function setEnteredHoursApart(
 ): { entered: SegmentInput[]; worked: SegmentInput[] } {
   const clocks = punches
     .filter((p) => p.hoursOnly && (p.punchType === "CLOCK_IN" || p.punchType === "CLOCK_OUT"))
-    .sort((a, b) => a.roundedTime.getTime() - b.roundedTime.getTime());
+    .sort(byRoundedTime);
   const spans: [number, number][] = [];
   for (const [i, p] of clocks.entries()) {
     if (p.punchType !== "CLOCK_IN") continue;
@@ -932,7 +933,7 @@ export function computeMealPremiums(
     // premium window and calculate a premium until the discrepancy is corrected.
     const sortedClockPunches = dayPunches
       .filter(p => p.punchType === "CLOCK_IN" || p.punchType === "CLOCK_OUT")
-      .sort((a, b) => a.punchTime.getTime() - b.punchTime.getTime());
+      .sort(byPunchTime);
     const hasMissingClockOut = sortedClockPunches.length > 0 &&
       sortedClockPunches[sortedClockPunches.length - 1].punchType === "CLOCK_IN";
     // Hours actually worked: the work lines, plus, for someone still clocked
@@ -1213,10 +1214,11 @@ async function rebuildSegmentsInTransaction(
     .filter((d): d is Date => Boolean(d))
     .reduce<Date | undefined>((latest, d) => (!latest || d > latest ? d : latest), undefined);
 
-  const punches = await db.punch.findMany({
+  // In order, a clock out before a clock in at the same minute (punch-order).
+  const punches = (await db.punch.findMany({
     where: { timesheetId, isApproved: true, correctedById: null },
     orderBy: { roundedTime: "asc" },
-  });
+  })).sort(byRoundedTime);
 
   // If the first approved punch in this period has stateBefore !== OUT, the employee
   // clocked in during a previous period. Seed computeSegments with this period's
@@ -1783,7 +1785,7 @@ async function syncMissingPunchExceptions(
     punchesByDay.set(ds, list);
   }
   for (const list of punchesByDay.values()) {
-    list.sort((a, b) => a.roundedTime.getTime() - b.roundedTime.getTime());
+    list.sort(byRoundedTime);
   }
 
   // Find past days with an incomplete punch sequence.

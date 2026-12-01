@@ -114,6 +114,7 @@ import { shiftMeal } from "@/lib/shift-meal";
 import { roundedHoursNote } from "@/lib/utils/hours-entry";
 import { Overlay } from "@/components/ui/overlay";
 import { Window, WindowBlock, WindowCard } from "@/components/ui/window";
+import { byRoundedTime } from "@/lib/utils/punch-order";
 
 /**
  * The Timecards workspace, as the portal design lays it out.
@@ -347,7 +348,7 @@ interface PunchPair {
 function buildPunchPairs(punches: TimecardPunch[]): PunchPair[] {
   const clocks = punches
     .filter((p) => p.punchType === "CLOCK_IN" || p.punchType === "CLOCK_OUT")
-    .sort((a, b) => new Date(a.roundedTime).getTime() - new Date(b.roundedTime).getTime());
+    .sort(byRoundedTime);
   const pairs: PunchPair[] = [];
   let i = 0;
   while (i < clocks.length) {
@@ -1179,7 +1180,7 @@ export function TimecardViewer({
       if (i.kind === "ADD_PAIR" && i.at && i.endAt) return [pseudo(`edit:${i.id}:in`, "CLOCK_IN", i.at), pseudo(`edit:${i.id}:out`, "CLOCK_OUT", i.endAt)];
       return [];
     });
-    return [...shown, ...added].sort((x, y) => new Date(x.roundedTime).getTime() - new Date(y.roundedTime).getTime());
+    return [...shown, ...added].sort(byRoundedTime);
   })();
   const asRow = (p: TimecardPunch): RowPunch => ({ id: p.id, punchType: p.punchType, roundedTime: new Date(p.roundedTime), payCodeId: p.payCodeId ?? null });
   /** Why a supervisor can't move this punch to `at`, or null. */
@@ -1580,7 +1581,7 @@ export function TimecardViewer({
     if (timecard) {
       const dayPunches = timecard.punches
         .filter((p) => format(atSite(p.roundedTime), "yyyy-MM-dd") === newEntryDate)
-        .sort((a, b) => atSite(a.roundedTime).getTime() - atSite(b.roundedTime).getTime());
+        .sort(byRoundedTime);
       for (let i = 0; i < dayPunches.length; i++) {
         if (dayPunches[i].punchType !== "CLOCK_IN") continue;
         const nextOut = dayPunches.slice(i + 1).find((p) => p.punchType === "CLOCK_OUT");

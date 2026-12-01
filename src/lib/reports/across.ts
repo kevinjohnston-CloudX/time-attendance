@@ -29,10 +29,19 @@ interface Column {
   total?: boolean;
   groupOrder?: string;
   varies?: boolean;
+  /** One of the spread columns: blank where nothing fell on it, counted in a Headcount line. */
+  spread?: boolean;
 }
 
+// "Sun, Nov 22": on a grid of days the weekday is half of what it says.
 const SHORT_DAY = (day: string) =>
-  dateFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
+  dateFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
+
+/** The column counting a line's days worked, on a grid of days. */
+export const DAYS_WORKED = "daysWorked";
+
+/** On a line of a grid, the spread columns the person was present in, for Days worked and the Headcount line. */
+export const PRESENT = "presentIn";
 
 export function spreadAcross(
   result: { columns: Column[]; rows: Record<string, unknown>[] },
@@ -99,29 +108,43 @@ export function spreadAcross(
     const key = JSON.stringify([...keys.map((c) => row[c.id] ?? null), row.employeeCode ?? null]);
     let line = out.get(key);
     if (!line) {
+      // A day nobody's line fell on stays empty, so the grid shows who was
+      // there; zero is a line with no hours (a scheduled day not worked).
       line = { ...row, [totalId]: 0 };
-      for (const id of columnOf.values()) line[id] = 0;
+      for (const id of columnOf.values()) line[id] = null;
       for (const c of others) if (addsUp(c)) line[c.id] = 0;
       out.set(key, line);
     }
     const id = columnOf.get(valueOf(row))!;
-    line[id] = (line[id] as number) + amount;
+    line[id] = ((line[id] as number | null) ?? 0) + amount;
+    // A day counts as worked when the person was present (a clock in, a
+    // missing punch included), or, on a report with no attendance, had hours.
+    if (row.attendance === "Present" || (row.attendance === undefined && amount > 0)) {
+      const days = (line[PRESENT] as string[] | undefined) ?? [];
+      if (!days.includes(id)) line[PRESENT] = [...days, id];
+    }
     line[totalId] = (line[totalId] as number) + amount;
     for (const c of others) {
       if (addsUp(c) && typeof row[c.id] === "number") line[c.id] = (line[c.id] as number) + (row[c.id] as number);
     }
   }
 
+  // Spread over days, each line also counts the days with hours on them.
+  const days = (across.type === "date" || across.id === "weekday") && value.id.endsWith("Minutes");
+  const rows = [...out.values()];
+  if (days) for (const line of rows) line[DAYS_WORKED] = ((line[PRESENT] as string[] | undefined) ?? []).length;
+
   const label = (v: string) => (across.type === "date" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? SHORT_DAY(v) : v);
   return {
     columns: [
       ...keys,
-      ...values.map((v) => ({ id: columnOf.get(v)!, label: label(v), type: "number", total: value.total })),
-      // "Total paid hours", or just "Total" when the hours are already a total.
+      ...values.map((v) => ({ id: columnOf.get(v)!, label: label(v), type: "number", total: value.total, spread: true })),
+      ...(days ? [{ id: DAYS_WORKED, label: "Days worked", type: "number", total: true }] : []),
+      // "Total hours worked", or the label alone when it is already a total.
       { id: totalId, label: /^total\b/i.test(value.label) ? value.label : `Total ${value.label.toLowerCase()}`, type: "number", total: value.total },
       ...others,
     ],
-    rows: [...out.values()],
+    rows,
     leftOut,
   };
 }

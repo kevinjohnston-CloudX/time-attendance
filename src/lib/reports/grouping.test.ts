@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describePrint, groupRows, type ReportLine } from "./grouping";
+import { describePrint, groupRows, summarize, totalLabel, type ReportLine } from "./grouping";
 
 const columns = [
   { id: "employeeName", label: "Employee", type: "string" },
@@ -42,8 +42,45 @@ describe("groupRows", () => {
       "total",
     ]);
     const nj = out.groups.lines.find((l) => l.kind === "subtotal" && l.label === "5903 Nj");
-    expect(nj).toMatchObject({ values: { regMinutes: 660, daysWorkedInRange: 5 } });
-    expect(out.groups.lines.at(-1)).toEqual({ kind: "total", values: { regMinutes: 1290, daysWorkedInRange: 7 } });
+    expect(nj).toMatchObject({ values: { regMinutes: 660, daysWorkedInRange: 5 }, headcount: 3 });
+    expect(out.groups.lines.at(-1)).toEqual({ kind: "total", values: { regMinutes: 1290, daysWorkedInRange: 7 }, headcount: 5 });
+  });
+
+  it("counts each person once in a headcount, by badge, and names it in the total", () => {
+    const days = [
+      { employeeName: "Ana", employeeCode: "1", department: "Packing", regMinutes: 480 },
+      { employeeName: "Ana", employeeCode: "1", department: "Packing", regMinutes: 480 },
+      { employeeName: "Ana", employeeCode: "2", department: "Packing", regMinutes: 60 },
+    ];
+    const out = groupRows(days, columns, ["department"], { complete: true })!;
+    const sub = out.groups.lines.find((l) => l.kind === "subtotal")!;
+    expect(sub).toMatchObject({ headcount: 2 });
+    expect(totalLabel(sub as Extract<ReportLine, { kind: "subtotal" }>)).toBe("Total for Packing (2 employees)");
+    expect(totalLabel({ kind: "total", values: {}, headcount: 1 })).toBe("Grand total (1 employee)");
+    expect(totalLabel({ kind: "total", values: {} })).toBe("Grand total");
+  });
+
+  it("totals only: a line per group with its headcount, and the outer groups' totals", () => {
+    const grouped = groupRows(rows.slice(0, 4), columns, ["site", "department"], { complete: true, layout: { summary: true } })!;
+    const sum = summarize(grouped, columns)!;
+    expect(sum.columns.map((c) => c.id)).toEqual(["site", "department", "headcount", "regMinutes", "daysWorkedInRange"]);
+    expect(sum.rows).toEqual([
+      { site: "0299 Rutherford", department: "Returns", headcount: 1, regMinutes: 600, daysWorkedInRange: 2 },
+      { site: "5903 Nj", department: "Packing", headcount: 2, regMinutes: 540, daysWorkedInRange: 4 },
+      { site: "5903 Nj", department: "Vas", headcount: 1, regMinutes: 120, daysWorkedInRange: 1 },
+    ]);
+    expect(kinds(sum.groups.lines)).toEqual([
+      "group0:0299 Rutherford", "row:0", "sub0:0299 Rutherford",
+      "group0:5903 Nj", "row:1", "row:2", "sub0:5903 Nj",
+      "total",
+    ]);
+    expect(sum.groups.lines.at(-1)).toMatchObject({ values: { headcount: 4, regMinutes: 1260 } });
+    expect(totalLabel(sum.groups.lines.at(-1) as Extract<ReportLine, { kind: "total" }>, true)).toBe("Grand total");
+  });
+
+  it("totals only gives nothing when the totals were left out at the row limit", () => {
+    const grouped = groupRows(rows, columns, ["site"], { complete: false })!;
+    expect(summarize(grouped, columns)).toBeNull();
   });
 
   it("adds hours as they are shown, so the total matches the column above it", () => {

@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import type { ReportResult } from "../data-sources";
 import { cellValue, isHoursColumn, isMoneyColumn } from "../cell";
-import { signers, type Signature } from "../grouping";
+import { signers, totalLabel, type Signature } from "../grouping";
 
 export async function generateXlsx(
   result: ReportResult,
@@ -51,10 +51,11 @@ export async function generateXlsx(
   };
   // A total's label in the first column and its sums under the columns that
   // add up, as numbers, so Excel can check them.
-  const addTotal = (label: string, sums: Record<string, number>, fill: string) => {
+  // A count (the Headcount line under a grid of days) is written as it is, not as hours.
+  const addTotal = (label: string, sums: Record<string, number>, fill: string, asCount = false) => {
     const values: Record<string, unknown> = {};
     result.columns.forEach((col, i) => {
-      if (col.id in sums) values[col.id] = cellValue(sums[col.id], col) ?? 0;
+      if (col.id in sums) values[col.id] = asCount ? sums[col.id] : cellValue(sums[col.id], col) ?? 0;
       else if (i === 0) values[col.id] = label;
     });
     const r = sheet.addRow(values);
@@ -100,11 +101,12 @@ export async function generateXlsx(
         if (line.newPage) sheet.lastRow?.addPageBreak();
         const r = sheet.addRow({ [result.columns[0].id]: `${line.fieldLabel}: ${line.label}` });
         r.font = { bold: true, size: 10 };
-      } else if (line.kind === "subtotal") addTotal(`Total for ${line.label}`, line.values, "FFFAFAFA");
+      } else if (line.kind === "subtotal") addTotal(totalLabel(line, groups.summary), line.values, "FFFAFAFA");
       else if (line.kind === "total") {
         // A page per group: the grand total on a page of its own, as in the PDF.
         if (groups.lines.some((l) => l.kind === "group" && l.newPage)) sheet.lastRow?.addPageBreak();
-        addTotal("Grand total", line.values, "FFF4F4F5");
+        addTotal(totalLabel(line, groups.summary), line.values, "FFF4F4F5");
+        if (line.counts) addTotal("Headcount", line.counts, "FFF4F4F5", true);
       }
       else addSignature(line.signature);
     }

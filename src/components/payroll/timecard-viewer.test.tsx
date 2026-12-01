@@ -430,6 +430,24 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
     expect([...tuesday.querySelectorAll("button")].some((b) => /Waive/.test(b.textContent ?? ""))).toBe(false);
   });
 
+  // Ticket 82210: a second code's hours start the minute the first's end, and
+  // the clock in at that minute came first. The second entry had no row, so
+  // HR could not delete it.
+  it("shows two Add time entries that meet as two rows, each with its delete", () => {
+    at("2026-10-15T16:00:00Z");
+    const manual = (p: ReturnType<typeof punch>) => ({ ...p, source: "MANUAL", hoursOnly: true });
+    renderSup({
+      hr: true,
+      punches: [
+        manual(punch("a1", "CLOCK_IN", "2026-10-13T04:00:00.000Z", "pcRetro")),
+        manual(punch("b1", "CLOCK_IN", "2026-10-13T07:02:00.000Z", "pcOtRetro")),
+        manual(punch("a2", "CLOCK_OUT", "2026-10-13T07:02:00.000Z")),
+        manual(punch("b2", "CLOCK_OUT", "2026-10-13T07:43:00.000Z")),
+      ],
+    });
+    expect(screen.getAllByTitle("Delete manual entry").length).toBe(2);
+  });
+
   // Someone with no timecard yet was Read only to a supervisor (Mario Robles):
   // the first change sent makes the timecard.
   it("sends an Absent day for someone with no timecard yet, in an open period", async () => {

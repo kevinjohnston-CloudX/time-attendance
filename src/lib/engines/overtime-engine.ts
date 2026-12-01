@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import type { WorkSegment, RuleSet, PayBucket } from "@prisma/client";
 import type { DayBreakdown, OvertimeResult } from "@/types/overtime";
 import { snapToLocalTime } from "@/lib/utils/date";
+import { byRoundedTime } from "@/lib/utils/punch-order";
 
 interface ReclassifiedSegment {
   timesheetId: string;
@@ -543,11 +544,12 @@ export async function applyOvertime(
     db.workSegment.findMany({ where: { timesheetId } }),
     // Every clock punch, not only the coded ones: the clock-out that ends a coded
     // pair usually carries no pay code of its own.
+    // In order, a clock out before a clock in at the same minute (punch-order).
     db.punch.findMany({
       where: { timesheetId, isApproved: true, correctedById: null, punchType: { in: ["CLOCK_IN", "CLOCK_OUT"] } },
       orderBy: { roundedTime: "asc" },
       select: { punchType: true, roundedTime: true, payCodeId: true },
-    }),
+    }).then((list) => list.sort(byRoundedTime)),
     db.exception.findMany({
       where: { timesheetId, exceptionType: "MISSING_PUNCH", resolvedAt: null },
       select: { occurredAt: true },

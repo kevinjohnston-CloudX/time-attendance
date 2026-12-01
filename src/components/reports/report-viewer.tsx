@@ -93,9 +93,9 @@ const HOW_RUN: Record<string, string> = { MANUAL: "Run by hand", SCHEDULE: "Emai
 
 const OPERATOR_WORDS: Record<string, string> = {
   eq: "is",
-  in: "is",
+  in: "is any of",
   neq: "is not",
-  notIn: "is not",
+  notIn: "is none of",
   gt: "is more than",
   gte: "is at least",
   lt: "is less than",
@@ -247,12 +247,19 @@ export function ReportViewer({
     if (value === false || v === "false") return "No";
     return v;
   };
+  // Several picked read as names: "Department is any of Packing, Picking and 7 more".
+  const valuesName = (fieldId: string, value: unknown): string => {
+    if (!Array.isArray(value)) return valueName(fieldId, value);
+    const names = value.map((v) => valueName(fieldId, v));
+    return names.length <= 3 ? names.join(", ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  };
   const filterWords = (cfg.filters ?? []).map((f) => {
     const label = source?.filters.find((x) => x.id === f.field)?.label ?? f.field;
-    const op = OPERATOR_WORDS[f.operator] ?? f.operator;
+    const one = !Array.isArray(f.value) || f.value.length === 1;
+    const op = one && f.operator === "in" ? "is" : one && f.operator === "notIn" ? "is not" : OPERATOR_WORDS[f.operator] ?? f.operator;
     if (f.operator === "inRange") return `${label} ${op}`;
     const tail = f.operator === "between" ? ` and ${valueName(f.field, f.value2)}` : "";
-    return `${label} ${op} ${valueName(f.field, f.value)}${tail}`;
+    return `${label} ${op} ${valuesName(f.field, f.value)}${tail}`;
   });
   const groupWords = (cfg.groupBy ?? []).map((id) => source?.columns.find((c) => c.id === id)?.label ?? id);
   const colLabel = (id: string) => source?.columns.find((c) => c.id === id)?.label ?? id;

@@ -36,6 +36,7 @@ const fieldMap: FieldMap = {
   employeeName: { prismaPath: "user.name", type: "string" },
   employeeCode: { prismaPath: "wmsId", type: "string" },
   siteId: { prismaPath: "siteId", type: "string" },
+  employeeId: { prismaPath: "id", type: "string" },
   departmentId: { prismaPath: "departmentId", type: "string" },
   agencyId: { prismaPath: "agencyId", type: "string" },
   payType: { prismaPath: "payType", type: "string" },

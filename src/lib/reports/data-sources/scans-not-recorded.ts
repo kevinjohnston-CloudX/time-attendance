@@ -132,6 +132,7 @@ export const scansNotRecordedSource: DataSourceDefinition = {
         time: clock(s.scanTime, tz),
         problem: p ? PROBLEM.rejected : PROBLEM.unknown,
         reason: p ? (s.rejectionReason ?? "Not recorded") : null,
+        employeeId: p ? s.employeeId : null,
         employeeName: p?.user?.name ?? null,
         employeeCode: p ? (p.wmsId ?? p.employeeCode) : s.badgeCode,
         badge: s.badgeCode,
@@ -154,6 +155,7 @@ export const scansNotRecordedSource: DataSourceDefinition = {
         time: clock(r.firstAt, tz),
         problem: PROBLEM.refused,
         reason: REFUSAL_REASON[r.reason] ?? "No schedule for the day",
+        employeeId: r.employeeId,
         employeeName: p.user?.name ?? null,
         employeeCode: p.wmsId ?? p.employeeCode,
         badge: p.wmsId ?? p.employeeCode,
@@ -170,10 +172,10 @@ export const scansNotRecordedSource: DataSourceDefinition = {
 
     // Every filter on the rows themselves, the site one included, which is
     // how a report is held to the sites its creator may see.
-    rows = textFilter(rows, config.filters, ["problem", "employeeName", "employeeCode", "departmentId", "siteId"]);
+    rows = textFilter(rows, config.filters, ["problem", "employeeName", "employeeCode", "departmentId", "siteId", "employeeId"]);
     rows.sort((a, b) => (a.at as number) - (b.at as number));
     const sorted = sortRowsInMemory(rows, config.sortBy, {});
-    const limited = config.limit ? sorted.slice(0, config.limit) : sorted;
+    const limited = (config.limit ? sorted.slice(0, config.limit) : sorted).map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => k !== "employeeId")));
     return { columns: cols, rows: limited, totalRows: sorted.length, period: { ...span, label: describeSpan(span) } };
   },
 };

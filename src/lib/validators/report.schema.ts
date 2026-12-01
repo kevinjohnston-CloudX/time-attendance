@@ -88,6 +88,8 @@ export const printLayoutSchema = z.object({
   pageBreak: z.string().min(1).max(64).optional(),
   // Each row drawn as a card, its columns one under another, like a profile.
   cards: z.boolean().optional(),
+  // Totals only: a line per group with its headcount and totals.
+  summary: z.boolean().optional(),
   signature: z
     .object({
       text: z.string().trim().max(600),

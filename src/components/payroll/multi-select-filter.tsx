@@ -70,6 +70,8 @@ export function MultiSelectWindow({
   onApply,
   onClose,
   raised = false,
+  subtitle = "Tick the ones to include. With none ticked, all are included.",
+  noneTicked,
 }: {
   label: string;
   options: Option[];
@@ -78,6 +80,10 @@ export function MultiSelectWindow({
   onClose: () => void;
   /** Opened from a phone's Filters sheet: drawn above it (Window). */
   raised?: boolean;
+  /** The line under the title, where ticking means something other than "include". */
+  subtitle?: string;
+  /** The count line with nothing ticked, where none ticked is not "all". */
+  noneTicked?: string;
 }) {
   const [draft, setDraft] = useState<string[]>(value);
   const [q, setQ] = useState("");
@@ -93,14 +99,14 @@ export function MultiSelectWindow({
 
   const count =
     draft.length === 0
-      ? `None ticked, so all ${options.length.toLocaleString("en-US")} are included`
+      ? noneTicked ?? `None ticked, so all ${options.length.toLocaleString("en-US")} are included`
       : `${draft.length.toLocaleString("en-US")} of ${options.length.toLocaleString("en-US")} selected`;
 
   return (
     <Window
       icon={<ListFilter />}
       title={label}
-      subtitle="Tick the ones to include. With none ticked, all are included."
+      subtitle={subtitle}
       size="sm"
       foot={count}
       raised={raised}

@@ -28,6 +28,8 @@ export interface GroupColumn {
   total?: boolean;
   /** Groups on this column are put in the order of another row field (a week by its first day). */
   groupOrder?: string;
+  /** A column of a grid of days (across.ts): its Headcount is how many lines have hours in it. */
+  spread?: boolean;
 }
 
 /** A statement to sign, and who signs it, under each page group or the report. */
@@ -50,7 +52,8 @@ export function signers(signature: Signature): string[] {
  */
 export function describePrint(layout: PrintLayout | undefined, labelOf: (id: string) => string): string | null {
   const parts: string[] = [];
-  if (layout?.cards) parts.push("Each row as a card");
+  if (layout?.summary) parts.push("Totals only, one line per group");
+  if (layout?.cards) parts.push(`${parts.length ? "each" : "Each"} row as a card`);
   if (layout?.pageBreak) parts.push(`${parts.length ? "a" : "A"} page for each ${labelOf(layout.pageBreak).toLowerCase()}`);
   const who = layout?.signature ? signers(layout.signature).map((s) => s.replace(" signature", "").toLowerCase()) : [];
   if (layout?.signature) {
@@ -66,6 +69,8 @@ export interface PrintLayout {
   pageBreak?: string;
   /** Each row as a card, its columns one under another (an employee profile). */
   cards?: boolean;
+  /** Totals only: a line per group with its headcount and totals, no detail rows. */
+  summary?: boolean;
   signature?: Signature;
 }
 
@@ -75,9 +80,15 @@ export type ReportLine =
   /** One of the report's rows, by its place in `rows`. */
   | { kind: "row"; index: number }
   /** The total of the group just closed. */
-  | { kind: "subtotal"; level: number; label: string; values: Record<string, number> }
+  | { kind: "subtotal"; level: number; label: string; values: Record<string, number>; headcount?: number }
   /** Every row added up. */
-  | { kind: "total"; values: Record<string, number> }
+  | {
+      kind: "total";
+      values: Record<string, number>;
+      headcount?: number;
+      /** On a grid of days, how many people have hours on each day: the Headcount line under the total. */
+      counts?: Record<string, number>;
+    }
   /** The statement and signature lines, closing a page group or the report. */
   | { kind: "signature"; signature: Signature };
 
@@ -91,6 +102,39 @@ export interface ReportGroups {
   totalColumns: string[];
   /** Signature lines were asked for, but the report stopped at its row limit. */
   signaturesLeftOut?: boolean;
+  /** Totals only: each row is a group's totals, with a Headcount column (summarize). */
+  summary?: boolean;
+}
+
+/** Who a row is about, for a headcount: the badge, else the name. */
+function personOf(row: Record<string, unknown>): string | null {
+  const id = row.employeeCode ?? row.employeeName;
+  return id === null || id === undefined || String(id).trim() === "" ? null : String(id).trim();
+}
+
+/** How many different people the rows hold, or undefined when the rows are not about people. */
+function headcountOf(rows: Record<string, unknown>[], indexes: number[]): number | undefined {
+  const people = new Set<string>();
+  for (const i of indexes) {
+    const p = personOf(rows[i]);
+    if (p) people.add(p);
+  }
+  return people.size > 0 ? people.size : undefined;
+}
+
+/** "1 employee", "50 employees". */
+export function employees(n: number): string {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? "employee" : "employees"}`;
+}
+
+/**
+ * A total's label, the same on screen and in every file: "Total for
+ * Packing (50 employees)", "Grand total (213 employees)". A totals only
+ * report has its own Headcount column, so the label carries no count.
+ */
+export function totalLabel(line: Extract<ReportLine, { kind: "subtotal" | "total" }>, summary?: boolean): string {
+  const name = line.kind === "subtotal" ? `Total for ${line.label}` : "Grand total";
+  return line.headcount !== undefined && !summary ? `${name} (${employees(line.headcount)})` : name;
 }
 
 /** Whether a column adds up: hours, and the numbers a report marks as totals. */
@@ -197,7 +241,8 @@ export function groupRows(
   }
   const sorted = order.map((i) => rows[i]);
   const lines: ReportLine[] = [];
-  const totalsShown = opts.complete && totalColumns.length > 0;
+  // Totals only counts heads even with nothing to add up.
+  const totalsShown = opts.complete && (totalColumns.length > 0 || !!opts.layout?.summary);
 
   // Walk the sorted rows, opening and closing groups as their keys change.
   const open: { key: string; label: string; start: number }[] = [];
@@ -205,7 +250,8 @@ export function groupRows(
     const g = open[level];
     if (totalsShown) {
       const idx = Array.from({ length: end - g.start }, (_, k) => g.start + k);
-      lines.push({ kind: "subtotal", level, label: g.label, values: sum(sorted, idx, adding) });
+      const headcount = headcountOf(sorted, idx);
+      lines.push({ kind: "subtotal", level, label: g.label, values: sum(sorted, idx, adding), ...(headcount !== undefined ? { headcount } : {}) });
     }
     // Each page group is signed under its own total.
     if (signature && level === breakLevel) lines.push({ kind: "signature", signature });
@@ -245,11 +291,76 @@ export function groupRows(
   for (let level = open.length - 1; level >= 0; level--) close(level, sorted.length);
 
   if (totalsShown) {
-    lines.push({ kind: "total", values: sum(sorted, sorted.map((_, i) => i), adding) });
+    const headcount = headcountOf(sorted, sorted.map((_, i) => i));
+    const spread = columns.filter((c) => c.spread);
+    const counts = spread.length
+      ? Object.fromEntries(spread.map((c) => [c.id, sorted.filter((r) => (r.presentIn as string[] | undefined)?.includes(c.id)).length]))
+      : undefined;
+    lines.push({
+      kind: "total",
+      values: sum(sorted, sorted.map((_, i) => i), adding),
+      ...(headcount !== undefined ? { headcount } : {}),
+      ...(counts ? { counts } : {}),
+    });
   }
   // With no page groups, the report is signed once, at its end.
   if (signature && breakLevel < 0) lines.push({ kind: "signature", signature });
 
   const signaturesLeftOut = !!opts.layout?.signature && !signature;
   return { rows: sorted, groups: { by, lines, totalsShown, totalColumns, ...(signaturesLeftOut ? { signaturesLeftOut } : {}) } };
+}
+
+/**
+ * Totals only: the innermost groups become the rows, each with its
+ * headcount and totals (Department, Headcount, Hours Worked), and the outer
+ * groups keep their headings and totals around them. Built from the grouped
+ * report, so the numbers are exactly its totals.
+ *
+ * <p>Null when there is nothing to summarize: no groups, or totals left out
+ * because the report stopped at its row limit.
+ */
+export function summarize(
+  grouped: { rows: Record<string, unknown>[]; groups: ReportGroups },
+  columns: GroupColumn[],
+): { columns: GroupColumn[]; rows: Record<string, unknown>[]; groups: ReportGroups } | null {
+  const { groups } = grouped;
+  const depth = groups.by.length;
+  if (depth === 0 || !groups.totalsShown) return null;
+  const inner = depth - 1;
+  const people = groups.lines.some((l) => (l.kind === "subtotal" || l.kind === "total") && l.headcount !== undefined);
+  const out: Record<string, unknown>[] = [];
+  const lines: ReportLine[] = [];
+  const path: string[] = [];
+  for (const line of groups.lines) {
+    if (line.kind === "group") {
+      path[line.level] = line.label;
+      if (line.level < inner) lines.push(line);
+    } else if (line.kind === "subtotal" && line.level === inner) {
+      const row: Record<string, unknown> = { ...line.values };
+      groups.by.forEach((g, i) => (row[g.id] = path[i]));
+      if (people) row.headcount = line.headcount ?? 0;
+      lines.push({ kind: "row", index: out.length });
+      out.push(row);
+    } else if (line.kind === "subtotal" || line.kind === "total") {
+      lines.push({ ...line, values: { ...line.values, ...(people ? { headcount: line.headcount ?? 0 } : {}) } });
+    } else if (line.kind === "signature") {
+      lines.push(line);
+    }
+  }
+  const added = groups.totalColumns.map((id) => columns.find((c) => c.id === id)).filter((c): c is GroupColumn => !!c);
+  return {
+    columns: [
+      ...groups.by.map((g) => ({ id: g.id, label: g.label, type: "string" })),
+      ...(people ? [{ id: "headcount", label: "Headcount", type: "number", total: true }] : []),
+      ...added,
+    ],
+    rows: out,
+    groups: {
+      ...groups,
+      by: groups.by.slice(0, inner),
+      lines,
+      totalColumns: [...(people ? ["headcount"] : []), ...groups.totalColumns],
+      summary: true,
+    },
+  };
 }

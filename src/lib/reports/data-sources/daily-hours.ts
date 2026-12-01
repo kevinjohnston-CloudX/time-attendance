@@ -14,6 +14,7 @@ import { snapToLocalTime } from "@/lib/utils/date";
 import { codePaidUnder, overtimeCodesOf } from "../overtime-pay-code";
 import { rateInEffect } from "@/lib/pay-rates";
 import { dateFormat } from "@/lib/utils/date-format";
+import { byRoundedTime } from "@/lib/utils/punch-order";
 
 const fieldMap: FieldMap = {
   employeeName:  { prismaPath: "timesheet.employee.user.name",       type: "string" },
@@ -22,10 +23,31 @@ const fieldMap: FieldMap = {
   departmentId:  { prismaPath: "timesheet.employee.departmentId",     type: "string" },
   site:          { prismaPath: "timesheet.employee.site.name",        type: "string" },
   siteId:        { prismaPath: "timesheet.employee.siteId",           type: "string" },
+  employeeId: { prismaPath: "timesheet.employee.id", type: "string" },
   payType:       { prismaPath: "timesheet.employee.payType",          type: "string" },
   agencyId:      { prismaPath: "timesheet.employee.agencyId",         type: "string" },
   segmentDate:   { prismaPath: "segmentDate",                         type: "date" },
 };
+
+/** The filters read as text on the finished lines, not as numbers. */
+const TEXT_FILTERS = ["dayType", "attendance"];
+
+/** Attendance, in the order the filter offers it. */
+export const ATTENDANCE = ["Present", "Absent", "Time off", "Holiday", "Hours without punches", "No hours"] as const;
+
+/**
+ * A day's attendance: Present when the time clock has a clock in for it, a
+ * missing punch included; otherwise what the day held. "Hours without
+ * punches" is a day paid with no clock in (salaried autopay, hours HR added).
+ */
+export function attendanceOf(clockedIn: boolean, dayType: string): (typeof ATTENDANCE)[number] {
+  if (clockedIn) return "Present";
+  if (dayType === "Absent") return "Absent";
+  if (dayType === "Time off") return "Time off";
+  if (dayType === "Holiday") return "Holiday";
+  if (dayType === "Worked" || dayType === "Late") return "Hours without punches";
+  return "No hours";
+}
 
 export const dailyHoursSource: DataSourceDefinition = {
   id: "DAILY_HOURS",
@@ -52,6 +74,9 @@ export const dailyHoursSource: DataSourceDefinition = {
     { id: "timeOffMinutes",  label: "Time off",       type: "number",  defaultVisible: false },
     { id: "holidayMinutes",  label: "Holiday",        type: "number",  defaultVisible: false },
     { id: "unpaidMinutes",   label: "Unpaid time off", type: "number", defaultVisible: false },
+    // Time on the clock: regular, overtime and double time, without time off,
+    // holiday or meal premium (Juan, 12/01; Hours summary counts it the same).
+    { id: "workedMinutes",   label: "Hours worked",   type: "number",  defaultVisible: false },
     { id: "totalMinutes",    label: "Total paid",     type: "number",  defaultVisible: true },
     { id: "premiumMinutes",  label: "Meal premium", type: "number", defaultVisible: false },
     // The day's money, at the rates in effect that day, priced as Labor cost
@@ -68,6 +93,9 @@ export const dailyHoursSource: DataSourceDefinition = {
     { id: "reasonCode",      label: "Reason code",    type: "string",  defaultVisible: false, varies: true },
     // Attendance, for NovaTime's attendance logs and 7-day reviews (fillAttendance).
     { id: "dayType",         label: "Day type",       type: "string",  defaultVisible: false, across: true, varies: true },
+    // Whether the person was here: Present is any day with a clock in, a
+    // missing punch included (Juan, 12/01).
+    { id: "attendance",      label: "Attendance",     type: "string",  defaultVisible: false, across: true, varies: true },
     { id: "scheduledStart",  label: "Scheduled start", type: "string", defaultVisible: false, varies: true },
     { id: "lateBy",          label: "Late by (minutes)", type: "number", defaultVisible: false, total: true },
     { id: "exceptions",      label: "Exceptions",     type: "string",  defaultVisible: false, varies: true },
@@ -86,8 +114,11 @@ export const dailyHoursSource: DataSourceDefinition = {
       ] },
     { id: "dayType", label: "Day type", type: "string", operators: ["eq", "in", "neq"],
       options: ["Worked", "Late", "Missed punch", "Absent", "Time off", "Holiday", "No hours"].map((v) => ({ value: v, label: v })) },
-    { id: "lateBy", label: "Late by, in minutes", type: "number", operators: ["gte", "lte", "between"] },
-    { id: "rolling7Hours", label: "Worked in 7 days, in hours", type: "number", operators: ["gte", "lte", "between"] },
+    { id: "attendance", label: "Attendance", type: "string", operators: ["in", "notIn"],
+      options: ATTENDANCE.map((v) => ({ value: v, label: v })) },
+    { id: "hoursWorked", label: "Hours worked", type: "number", operators: ["gte", "lte", "between"] },
+    { id: "lateBy", label: "Minutes late", type: "number", operators: ["gte", "lte", "between"] },
+    { id: "rolling7Hours", label: "Hours worked in 7 days", type: "number", operators: ["gte", "lte", "between"] },
   ],
   groupableFields: ["employeeName", "week", "department", "site", "agency"],
   fieldMap,
@@ -324,6 +355,8 @@ function dayLine(day: DayRow, weekStart: number) {
     regMinutes:    day.regMinutes,
     otMinutes:     day.otMinutes,
     dtMinutes:     day.dtMinutes,
+    workedMinutes: day.regMinutes + day.otMinutes + day.dtMinutes,
+    hoursWorked:   Math.round(((day.regMinutes + day.otMinutes + day.dtMinutes) / 60) * 100) / 100,
     timeOffMinutes: (day.leaveMinutes ?? 0) - (day.unpaidLeaveMinutes ?? 0),
     holidayMinutes: day.holidayMinutes ?? 0,
     unpaidMinutes: day.unpaidLeaveMinutes ?? 0,
@@ -351,7 +384,7 @@ const KNOWN_BEFORE_READS = new Set(Object.keys(dayLine({
 function inReportOrder<T extends { date: string; employeeName: string }>(rows: T[], config: ReportConfig): T[] {
   rows.sort((a, b) => compareText(a.date, b.date) || compareText(a.employeeName, b.employeeName));
   return sortRowsInMemory(
-    filterRowsInMemory(textFilter(rows, config.filters, ["dayType"]), config.filters.filter((f) => f.field !== "dayType"), fieldMap),
+    filterRowsInMemory(textFilter(rows, config.filters, TEXT_FILTERS), config.filters.filter((f) => !TEXT_FILTERS.includes(f.field)), fieldMap),
     config.sortBy,
     {},
   ) as T[];
@@ -374,7 +407,9 @@ function inReportOrder<T extends { date: string; employeeName: string }>(rows: T
 function keepOnlyShownDays(dayMap: Map<string, DayRow>, config: ReportConfig, weekStart: number) {
   if (!config.limit || dayMap.size <= config.limit) return;
   if (config.sortBy.some((s) => !KNOWN_BEFORE_READS.has(s.field))) return;
-  if (config.filters.some((f) => f.field === "dayType" || !fieldMap[f.field])) return;
+  // A filter on what the reads fill in (attendance, the day type, minutes
+  // late) needs every day read; one on the hours worked does not.
+  if (config.filters.some((f) => f.field !== "hoursWorked" && (TEXT_FILTERS.includes(f.field) || !fieldMap[f.field]))) return;
   const lines = [...dayMap.entries()].map(([key, day]) => ({ key, ...dayLine(day, weekStart) }));
   const shown = new Set(inReportOrder(lines, config).slice(0, config.limit).map((l) => l.key));
   for (const key of [...dayMap.keys()]) if (!shown.has(key)) dayMap.delete(key);
@@ -666,6 +701,8 @@ async function fillClockTimes(dayMap: Map<string, DayRow>) {
     select: { employeeId: true, punchType: true, roundedTime: true },
     orderBy: { roundedTime: "asc" },
   });
+  // A clock out before a clock in at the same minute (punch-order).
+  punches.sort(byRoundedTime);
   const byEmployee = new Map<string, typeof punches>();
   for (const p of punches) {
     const list = byEmployee.get(p.employeeId) ?? [];
@@ -837,6 +874,7 @@ async function fillAttendance(dayMap: Map<string, DayRow>): Promise<Map<string, 
     for (let i = 0; i < 7; i++) rolling += workedBy.get(`${d.employeeId}|${nextDayStr(d.date, -i)}`) ?? 0;
     out.set(key, {
       dayType,
+      attendance: attendanceOf(!!d.clockIn, dayType),
       scheduledStart: scheduledAt ? siteClock(scheduledAt, d.timezone) : null,
       lateBy,
       exceptions: excs?.size ? [...excs].sort().join(", ") : null,

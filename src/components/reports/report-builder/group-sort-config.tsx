@@ -32,6 +32,8 @@ export function GroupSortConfig({
   onGroupByChange,
   sortBy,
   onSortByChange,
+  summary,
+  onSummaryChange,
 }: {
   columns: Column[];
   groupableFields: string[];
@@ -39,6 +41,9 @@ export function GroupSortConfig({
   onGroupByChange: (groupBy: string[]) => void;
   sortBy: SortDef[];
   onSortByChange: (sortBy: SortDef[]) => void;
+  /** Totals only: a line per group, no detail rows. */
+  summary: boolean;
+  onSummaryChange: (summary: boolean) => void;
 }) {
   const groupableOptions = columns.filter((c) => groupableFields.includes(c.id));
 
@@ -105,6 +110,15 @@ export function GroupSortConfig({
               );
             })}
           </div>
+          {/* Only with a group: totals only is a line per group. */}
+          {groupBy.length > 0 && (
+            <div className="mt-1 flex flex-col gap-0.5 py-1">
+              <Checkbox checked={summary} onChange={() => onSummaryChange(!summary)} label="Show totals only" />
+              <span style={{ font: "var(--type-caption1)", color: "var(--text-tertiary)", paddingLeft: 26 }}>
+                One line per group with its headcount and totals, and no detail rows.
+              </span>
+            </div>
+          )}
         </div>
       )}
 

@@ -2,6 +2,7 @@ import { getYear } from "date-fns";
 import { db } from "@/lib/db";
 import type { LeaveCategory, PayBucket } from "@prisma/client";
 import { CATEGORY_TO_BUCKET } from "@/lib/engines/leave-segment-builder";
+import { byRoundedTime } from "@/lib/utils/punch-order";
 import { replaceNovaTimeImports } from "@/lib/engines/novatime-import-leave";
 
 function categoryToPayBucket(category: LeaveCategory): PayBucket | null {
@@ -288,11 +289,12 @@ export async function reconcileLeaveDeductions(
   tenantId: string,
   actorId?: string | null
 ): Promise<void> {
-  const activePunches = await db.punch.findMany({
+  // In order, a clock out before a clock in at the same minute (punch-order).
+  const activePunches = (await db.punch.findMany({
     where: { timesheetId, isApproved: true, correctedById: null },
     orderBy: { roundedTime: "asc" },
     select: { id: true, punchType: true, roundedTime: true, payCodeId: true, approvedById: true },
-  });
+  })).sort(byRoundedTime);
 
   const activePunchIds = new Set(activePunches.map((p) => p.id));
 

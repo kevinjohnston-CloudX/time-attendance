@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { groupRows } from "./grouping";
 import { spreadAcross } from "./across";
 
 const def = [
@@ -38,10 +39,12 @@ describe("spreadAcross", () => {
     ];
     const out = spreadAcross({ columns: cols(["employeeName", "week", "totalMinutes", "regMinutes"]), rows }, def, { field: "weekday", value: "totalMinutes" })!;
     // All seven days, the company's first day first (Sunday here), worked or not.
-    expect(out.columns.map((c) => c.label)).toEqual(["Employee", "Week", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Total", "Regular"]);
+    expect(out.columns.map((c) => c.label)).toEqual(["Employee", "Week", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Days worked", "Total", "Regular"]);
     expect(out.rows).toHaveLength(2);
-    expect(out.rows[0]).toMatchObject({ a0_totalMinutes: 60, a1_totalMinutes: 510, total_totalMinutes: 570, regMinutes: 540 });
-    expect(out.rows[1]).toMatchObject({ a0_totalMinutes: 0, a1_totalMinutes: 120, total_totalMinutes: 120 });
+    expect(out.rows[0]).toMatchObject({ a0_totalMinutes: 60, a1_totalMinutes: 510, total_totalMinutes: 570, regMinutes: 540, daysWorked: 2 });
+    // A day with no line for the person is empty, not zero.
+    expect(out.rows[1]).toMatchObject({ a0_totalMinutes: null, a1_totalMinutes: 120, total_totalMinutes: 120, daysWorked: 1 });
+    expect(out.columns.filter((c) => c.spread).map((c) => c.label)).toEqual(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
   });
 
   it("keeps two people with one name apart, and leaves out lines with nothing to add", () => {
@@ -52,6 +55,7 @@ describe("spreadAcross", () => {
     ];
     const out = spreadAcross({ columns: cols(["employeeName", "totalMinutes"]), rows }, def, { field: "payCodeLabel", value: "totalMinutes" })!;
     expect(out.rows).toHaveLength(2);
+    // Pay codes are not days, so there is no day count.
     expect(out.columns.map((c) => c.label)).toEqual(["Employee", "REG", "Total"]);
   });
 
@@ -63,8 +67,23 @@ describe("spreadAcross", () => {
     ];
     const out = spreadAcross({ columns: cols(["employeeName", "totalMinutes"]), rows }, def, { field: "date", value: "totalMinutes" })!;
     expect(out.columns.map((c) => c.label)).toEqual([
-      "Employee", "Sep 30", "Oct 1", "Oct 2", "Oct 3", "Oct 4", "Oct 5", "Oct 6", "Oct 7", "Oct 8", "Oct 9", "Oct 10", "No date", "Total",
+      "Employee", "Wed, Sep 30", "Thu, Oct 1", "Fri, Oct 2", "Sat, Oct 3", "Sun, Oct 4", "Mon, Oct 5", "Tue, Oct 6",
+      "Wed, Oct 7", "Thu, Oct 8", "Fri, Oct 9", "Sat, Oct 10", "No date", "Days worked", "Total",
     ]);
+  });
+
+  it("counts a present day with no hours yet (a missing punch) as worked, and an absent day as not", () => {
+    const rows = [
+      { employeeName: "A", employeeCode: "1", date: "2026-11-27", workedMinutes: 0, attendance: "Present" },
+      { employeeName: "A", employeeCode: "1", date: "2026-11-28", workedMinutes: 480, attendance: "Present" },
+      { employeeName: "B", employeeCode: "2", date: "2026-11-27", workedMinutes: 0, attendance: "Absent" },
+    ];
+    const def2 = [...def, { id: "workedMinutes", label: "Hours worked", type: "number" }];
+    const columns = ["employeeName", "workedMinutes"].map((id) => def2.find((c) => c.id === id)!);
+    const out = spreadAcross({ columns, rows }, def2, { field: "date", value: "workedMinutes" })!;
+    expect(out.rows.map((r) => r.daysWorked)).toEqual([2, 0]);
+    const grouped = groupRows(out.rows, out.columns, [], { complete: true })!;
+    expect(grouped.groups.lines.at(-1)).toMatchObject({ counts: { a0_workedMinutes: 1, a1_workedMinutes: 1 } });
   });
 
   it("does nothing for a field or value the report does not have", () => {

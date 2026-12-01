@@ -5,7 +5,7 @@ import { Banner, LinkButton, PageHeader } from "@/components/ui";
 import { userHasPermission } from "@/lib/rbac/check-permission";
 import { getDataSourceDefinitions, getFilterOptions } from "@/actions/report.actions";
 import { ReportBuilder } from "@/components/reports/report-builder/report-builder";
-import { standardReport } from "@/lib/reports/standard-reports";
+import { standardReport, offeredStandards } from "@/lib/reports/standard-reports";
 
 /**
  * The report builder route.
@@ -52,7 +52,8 @@ export default async function NewReportPage({
   // that window is where it goes back to, rather than a builder with nothing
   // to build.
   const params = (await searchParams) ?? {};
-  const standard = standardReport(params.standard);
+  // Only one this person is offered: its type, and every column of it (no pay without "See pay rates").
+  const standard = offeredStandards(dsResult.data).find((r) => r.id === standardReport(params.standard)?.id);
   const initialSource = dsResult.data.find((ds) => ds.id === (standard?.source ?? params.source))?.id;
   if (!initialSource) redirect("/reports?new=1");
 

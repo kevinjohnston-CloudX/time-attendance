@@ -3,18 +3,24 @@
 import { EmptyState, Table, TableFooter, TBody, TD, TFoot, TH, THead, TR } from "@/components/ui";
 import { Loader2, SearchX } from "lucide-react";
 import { cellText, displayText } from "@/lib/reports/cell";
-import { signers, type ReportGroups, type Signature } from "@/lib/reports/grouping";
+import { signers, totalLabel, type ReportGroups, type Signature } from "@/lib/reports/grouping";
 import phone from "../reports-phone.module.css";
 
 interface Column {
   id: string;
   label: string;
   type: string;
+  /** A day of a grid (across.ts): left empty where the person has nothing. */
+  spread?: boolean;
 }
 
-/** A cell on screen: the shared formatting, with a dash for nothing. */
-function formatCell(value: unknown, type: string, id: string): string {
-  return displayText(value, { id, type }) || "—";
+/**
+ * A cell on screen: the shared formatting, with a dash for nothing, except
+ * on a grid of days, where an empty day is left empty so the days worked
+ * stand out.
+ */
+function formatCell(value: unknown, col: Column): string {
+  return displayText(value, col) || (col.spread ? "" : "—");
 }
 
 /**
@@ -88,7 +94,7 @@ export function ResultsTable({
                   );
                 if (line.kind === "group") return <GroupRow key={i} line={line} span={columns.length} />;
                 if (line.kind === "subtotal")
-                  return <TotalRow key={i} label={`Total for ${line.label}`} values={line.values} columns={columns} indent={line.level} />;
+                  return <TotalRow key={i} label={totalLabel(line, groups.summary)} values={line.values} columns={columns} indent={line.level} />;
                 if (line.kind === "signature") return <SignatureRow key={i} signature={line.signature} span={columns.length} />;
                 return null;
               })
@@ -98,7 +104,8 @@ export function ResultsTable({
         </TBody>
         {grand && (
           <TFoot>
-            <TotalRow label="Grand total" values={grand.values} columns={columns} indent={0} />
+            <TotalRow label={totalLabel(grand, groups?.summary)} values={grand.values} columns={columns} indent={0} />
+            {grand.counts && <TotalRow label="Headcount" values={grand.counts} columns={columns} indent={0} asCount />}
           </TFoot>
         )}
       </Table>
@@ -135,7 +142,7 @@ function DataRow({ row, columns }: { row: Record<string, unknown>; columns: Colu
         // hours is read down, and the decimal points have to line up for
         // that to be possible.
         <TD key={col.id} numeric={col.type === "number"} style={{ whiteSpace: "nowrap" }}>
-          {formatCell(row[col.id], col.type, col.id)}
+          {formatCell(row[col.id], col)}
         </TD>
       ))}
     </TR>
@@ -151,8 +158,8 @@ function CardRow({ row, columns }: { row: Record<string, unknown>; columns: Colu
           {columns.map((col) => (
             <div key={col.id} className="flex min-w-0 flex-col gap-0.5">
               <dt style={{ font: "var(--type-caption1)", color: "var(--text-tertiary)" }}>{col.label}</dt>
-              <dd className="m-0 truncate" style={{ font: "var(--type-body2)", color: "var(--text-primary)" }} title={formatCell(row[col.id], col.type, col.id)}>
-                {formatCell(row[col.id], col.type, col.id)}
+              <dd className="m-0 truncate" style={{ font: "var(--type-body2)", color: "var(--text-primary)" }} title={formatCell(row[col.id], col)}>
+                {formatCell(row[col.id], col)}
               </dd>
             </div>
           ))}
@@ -235,11 +242,14 @@ function TotalRow({
   values,
   columns,
   indent,
+  asCount = false,
 }: {
   label: string;
   values: Record<string, number>;
   columns: Column[];
   indent: number;
+  /** A count of people (the Headcount line under a grid of days), shown as it is rather than as hours. */
+  asCount?: boolean;
 }) {
   return (
     <TR>
@@ -256,7 +266,7 @@ function TotalRow({
               ...(i === 0 ? { paddingLeft: 14 + indent * 20 } : {}),
             }}
           >
-            {has ? cellText(values[col.id], col) || "0" : i === 0 ? label : ""}
+            {has ? (asCount ? values[col.id].toLocaleString("en-US") : cellText(values[col.id], col) || "0") : i === 0 ? label : ""}
           </TD>
         );
       })}
