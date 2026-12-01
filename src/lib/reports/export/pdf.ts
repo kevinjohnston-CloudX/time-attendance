@@ -52,9 +52,10 @@ export async function generatePdf(
   const align = (col: { type: string }) => (col.type === "number" ? "right" : "left") as "right" | "left";
   const dataRow = (row: Record<string, unknown>): TableCell[] =>
     result.columns.map((col) => ({ text: displayText(row[col.id], col), fontSize: size, alignment: align(col) }));
-  const totalRow = (label: string, sums: Record<string, number>, fill: string): TableCell[] =>
+  // A count (the Headcount line under a grid of days) is printed as it is, not as hours.
+  const totalRow = (label: string, sums: Record<string, number>, fill: string, asCount = false): TableCell[] =>
     result.columns.map((col, i) => ({
-      text: col.id in sums ? cellText(sums[col.id], col) || "0" : i === 0 ? label : "",
+      text: col.id in sums ? (asCount ? String(sums[col.id]) : cellText(sums[col.id], col) || "0") : i === 0 ? label : "",
       fontSize: size,
       bold: true,
       fillColor: fill,
@@ -176,6 +177,7 @@ export async function generatePdf(
           breakBefore = true;
         }
         body.push(totalRow(totalLabel(line, result.groups?.summary), line.values, "#f4f4f5"));
+        if (line.counts) body.push(totalRow("Headcount", line.counts, "#f4f4f5", true));
       } else {
         // A page break still waiting for its first row carries over the signature.
         const pending = body.length === 0 && breakBefore;

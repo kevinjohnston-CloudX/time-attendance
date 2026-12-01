@@ -56,7 +56,7 @@ export interface FilterFieldDef {
 }
 
 export interface ReportResult {
-  columns: { id: string; label: string; type: string; exportLabel?: string; total?: boolean }[];
+  columns: { id: string; label: string; type: string; exportLabel?: string; total?: boolean; spread?: boolean }[];
   /** Rows were combined from a report that stopped at its limit, so they are short. */
   truncated?: boolean;
   /** Each row drawn as a card, its columns one under another. */

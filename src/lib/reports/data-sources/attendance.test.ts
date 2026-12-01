@@ -21,8 +21,8 @@ describe("attendanceOf", () => {
 });
 
 describe("Daily hours", () => {
-  it("offers Hours Worked as a column and a filter, and Attendance as a filter", () => {
-    expect(dailyHoursSource.columns.find((c) => c.id === "workedMinutes")?.label).toBe("Hours Worked");
+  it("offers Hours worked as a column and a filter, and Attendance as a filter", () => {
+    expect(dailyHoursSource.columns.find((c) => c.id === "workedMinutes")?.label).toBe("Hours worked");
     expect(dailyHoursSource.filters.map((f) => f.id)).toEqual(expect.arrayContaining(["attendance", "hoursWorked"]));
   });
 });

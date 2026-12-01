@@ -76,7 +76,7 @@ export const dailyHoursSource: DataSourceDefinition = {
     { id: "unpaidMinutes",   label: "Unpaid time off", type: "number", defaultVisible: false },
     // Time on the clock: regular, overtime and double time, without time off,
     // holiday or meal premium (Juan, 12/01; Hours summary counts it the same).
-    { id: "workedMinutes",   label: "Hours Worked",   type: "number",  defaultVisible: false },
+    { id: "workedMinutes",   label: "Hours worked",   type: "number",  defaultVisible: false },
     { id: "totalMinutes",    label: "Total paid",     type: "number",  defaultVisible: true },
     { id: "premiumMinutes",  label: "Meal premium", type: "number", defaultVisible: false },
     // The day's money, at the rates in effect that day, priced as Labor cost
@@ -116,7 +116,7 @@ export const dailyHoursSource: DataSourceDefinition = {
       options: ["Worked", "Late", "Missed punch", "Absent", "Time off", "Holiday", "No hours"].map((v) => ({ value: v, label: v })) },
     { id: "attendance", label: "Attendance", type: "string", operators: ["in", "notIn"],
       options: ATTENDANCE.map((v) => ({ value: v, label: v })) },
-    { id: "hoursWorked", label: "Hours Worked", type: "number", operators: ["gte", "lte", "between"] },
+    { id: "hoursWorked", label: "Hours worked", type: "number", operators: ["gte", "lte", "between"] },
     { id: "lateBy", label: "Late by, in minutes", type: "number", operators: ["gte", "lte", "between"] },
     { id: "rolling7Hours", label: "Worked in 7 days, in hours", type: "number", operators: ["gte", "lte", "between"] },
   ],

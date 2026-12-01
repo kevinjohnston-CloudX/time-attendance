@@ -28,6 +28,8 @@ export interface GroupColumn {
   total?: boolean;
   /** Groups on this column are put in the order of another row field (a week by its first day). */
   groupOrder?: string;
+  /** A column of a grid of days (across.ts): its Headcount is how many lines have hours in it. */
+  spread?: boolean;
 }
 
 /** A statement to sign, and who signs it, under each page group or the report. */
@@ -79,7 +81,13 @@ export type ReportLine =
   /** The total of the group just closed. */
   | { kind: "subtotal"; level: number; label: string; values: Record<string, number>; headcount?: number }
   /** Every row added up. */
-  | { kind: "total"; values: Record<string, number>; headcount?: number }
+  | {
+      kind: "total";
+      values: Record<string, number>;
+      headcount?: number;
+      /** On a grid of days, how many people have hours on each day: the Headcount line under the total. */
+      counts?: Record<string, number>;
+    }
   /** The statement and signature lines, closing a page group or the report. */
   | { kind: "signature"; signature: Signature };
 
@@ -283,7 +291,16 @@ export function groupRows(
 
   if (totalsShown) {
     const headcount = headcountOf(sorted, sorted.map((_, i) => i));
-    lines.push({ kind: "total", values: sum(sorted, sorted.map((_, i) => i), adding), ...(headcount !== undefined ? { headcount } : {}) });
+    const spread = columns.filter((c) => c.spread);
+    const counts = spread.length
+      ? Object.fromEntries(spread.map((c) => [c.id, sorted.filter((r) => (r.presentIn as string[] | undefined)?.includes(c.id)).length]))
+      : undefined;
+    lines.push({
+      kind: "total",
+      values: sum(sorted, sorted.map((_, i) => i), adding),
+      ...(headcount !== undefined ? { headcount } : {}),
+      ...(counts ? { counts } : {}),
+    });
   }
   // With no page groups, the report is signed once, at its end.
   if (signature && breakLevel < 0) lines.push({ kind: "signature", signature });
