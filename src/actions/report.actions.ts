@@ -22,14 +22,17 @@ import {
 import type { ReportResult } from "@/lib/reports/data-sources";
 import { dayKey, periodLastDay } from "@/lib/pay-period-display";
 import { nextRun } from "@/lib/reports/schedule-time";
-import { creatorSites, withCreatorSites } from "@/lib/reports/creator-sites";
+import { creatorSites } from "@/lib/reports/creator-sites";
+import { bothReach, mayRun, MONEY_FIELDS, offered, reportReach, runInReach, type ReportReach } from "@/lib/reports/reach";
 
 // ─── Data Sources (metadata only, no execution) ────────────────────────────
 
 export const getDataSourceDefinitions = withRBAC(
   "REPORT_MANAGE",
   async () => {
-    return getAllDataSources().map((ds) => ({
+    // The types and columns this person may run: no pay without "See pay rates" (see reach.ts).
+    const reach = await reportReach(await getSessionUserId());
+    return offered(getAllDataSources(), reach).map((ds) => ({
       id: ds.id,
       label: ds.label,
       description: ds.description,
@@ -66,6 +69,7 @@ export const createReport = withRBAC(
     validateColumnsAgainstSource(parsed.config.columns, source.columns.map((c) => c.id));
 
     const session = await getSessionUserId();
+    assertWithinReach(parsed.dataSource, parsed.config, await reportReach(session));
     await assertOwnFolder(parsed.folderId, tenantId, session);
 
     const report = await db.reportDefinition.create({
@@ -123,6 +127,7 @@ export const updateReport = withRBAC(
     if (parsed.config) {
       const source = getDataSource(dataSource);
       validateColumnsAgainstSource(parsed.config.columns, source.columns.map((c) => c.id));
+      assertWithinReach(dataSource, parsed.config, await reportReach(session));
     }
 
     // Filing it in a folder is the owner's, in a folder of theirs.
@@ -343,8 +348,8 @@ export const runReport = withRBAC(
       : null;
 
     try {
-      // Held to the sites its creator may see (see creator-sites).
-      const result = await source.execute(await withCreatorSites(config, creator), tenantId);
+      // Inside its creator's reach and the reach of the person running it (see reach.ts).
+      const result = await runInReach(source, config, tenantId, await readerReach(creator, session));
 
       if (run) {
         await db.reportRun.update({
@@ -401,8 +406,8 @@ export const getReportForExport = withRBAC(
       config = { ...config, dateRange: dateRangeSchema.parse(input.dateRange) };
     }
     const source = getDataSource(report.dataSource as DataSourceId);
-    // Held to the sites its creator may see, as when it is opened.
-    const result = await source.execute(await withCreatorSites(config, report.ownerId), tenantId);
+    // Inside its creator's reach and the downloader's, as when it is opened.
+    const result = await runInReach(source, config, tenantId, await readerReach(report.ownerId, session));
     return { name: report.name, brand: source.brand ?? null, result };
   }
 );
@@ -671,9 +676,14 @@ export const getTenantUsers = withRBAC(
   async ({ tenantId }) => {
     if (!tenantId) throw new Error("Tenant context required");
 
+    // Someone who reaches only their team is offered the people who can open
+    // reports, not the company's whole list of names and emails.
+    const reach = await reportReach(await getSessionUserId());
     const users = await db.user.findMany({
       where: {
-        employee: { tenantId },
+        employee: reach.people
+          ? { tenantId, isActive: true, customRole: { is: { isActive: true, permissions: { some: { resource: "report", action: "write" } } } } }
+          : { tenantId },
       },
       select: { id: true, name: true, email: true, workEmail: true },
       orderBy: { name: "asc" },
@@ -803,6 +813,24 @@ function editableWhere(tenantId: string, userId: string): Prisma.ReportDefinitio
     tenantId,
     OR: [{ ownerId: userId }, { shares: { some: { sharedWith: userId, canEdit: true } } }],
   };
+}
+
+/** What a saved report shows the person opening it: its creator's reach and theirs (see reach.ts). */
+async function readerReach(creator: string, reader: string): Promise<ReportReach> {
+  const [a, b] = await Promise.all([reportReach(creator), creator === reader ? null : reportReach(reader)]);
+  return b ? bothReach(a, b) : a;
+}
+
+/**
+ * A report is saved only with what its creator may run: a pay report or a
+ * pay column without "See pay rates", or a type a team cannot run, is
+ * refused rather than saved to fail later.
+ */
+function assertWithinReach(dataSource: string, config: ReportConfig, reach: ReportReach) {
+  if (!mayRun(dataSource, reach)) throw new Error("This report type isn't available to you.");
+  if (!reach.pay && config.columns.some((c) => MONEY_FIELDS.has(c))) {
+    throw new Error("Pay rates and pay aren't available to you. Remove those columns, then save again.");
+  }
 }
 
 async function getSessionUserId(): Promise<string> {

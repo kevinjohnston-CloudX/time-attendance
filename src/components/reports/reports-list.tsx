@@ -19,7 +19,7 @@ import {
   ToolsCount,
 } from "@/components/ui";
 import { REPORT_TYPE_CARDS, dataSourceDescription, dataSourceLabel } from "./data-source-label";
-import { STANDARD_FOLDERS, STANDARD_REPORTS as STANDARD_REPORT_LIST, type StandardReport } from "@/lib/reports/standard-reports";
+import { STANDARD_FOLDERS, offeredStandards, type StandardReport } from "@/lib/reports/standard-reports";
 import { FolderTree, type FolderNode } from "./report-list/folder-tree";
 import { ReportTypeIcon } from "./report-type-icon";
 import { ReportTypeDialog, type ReportTypeOption } from "./report-type-dialog";
@@ -160,6 +160,8 @@ export function ReportsList({
     .sort((a, b) => b - a)
     .map((y) => ({ id: String(y), name: String(y) }));
 
+  // The standard reports this person may open: no pay ones without "See pay rates".
+  const STANDARD_REPORT_LIST = offeredStandards(sources);
   const needle = query.trim().toLowerCase();
   // The standard reports the library shows: by folder, and by name, NovaTime's
   // name or what it shows.

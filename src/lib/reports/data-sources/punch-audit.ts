@@ -19,6 +19,7 @@ const fieldMap: FieldMap = {
   department:   { prismaPath: "employee.department.name",  type: "string" },
   departmentId: { prismaPath: "employee.departmentId",     type: "string" },
   siteId:       { prismaPath: "employee.siteId",           type: "string" },
+  employeeId: { prismaPath: "employee.id", type: "string" },
   punchType:    { prismaPath: "punchType",                 type: "string" },
   source:       { prismaPath: "source",                    type: "string" },
   isApproved:   { prismaPath: "isApproved",                type: "boolean" },

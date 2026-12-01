@@ -676,6 +676,19 @@ export const STANDARD_REPORTS: StandardReport[] = [
   },
 ];
 
+/**
+ * The standard reports someone may open: those whose report type they are
+ * offered, with every one of its columns offered too. A person without
+ * "See pay rates" is offered no pay column, so the payroll reports built on
+ * pay rates and pay are not listed for them (see reach.ts).
+ */
+export function offeredStandards(sources: { id: string; columns?: { id: string }[] }[]): StandardReport[] {
+  return STANDARD_REPORTS.filter((r) => {
+    const source = sources.find((s) => s.id === r.source);
+    return !!source && r.columns.every((c) => (source.columns ?? []).some((sc) => sc.id === c));
+  });
+}
+
 export function standardReport(id: string | null | undefined): StandardReport | undefined {
   return id ? STANDARD_REPORTS.find((r) => r.id === id) : undefined;
 }

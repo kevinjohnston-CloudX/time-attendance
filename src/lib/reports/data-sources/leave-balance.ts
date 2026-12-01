@@ -10,6 +10,7 @@ const fieldMap: FieldMap = {
   department:   { prismaPath: "employee.department.name",  type: "string" },
   departmentId: { prismaPath: "employee.departmentId",     type: "string" },
   siteId:       { prismaPath: "employee.siteId",           type: "string" },
+  employeeId: { prismaPath: "employee.id", type: "string" },
   leaveType:    { prismaPath: "leaveType.name",            type: "string" },
   leaveTypeId:  { prismaPath: "leaveTypeId",               type: "string" },
   accrualYear:  { prismaPath: "accrualYear",               type: "number" },

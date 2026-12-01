@@ -13,6 +13,7 @@ const fieldMap: FieldMap = {
   department:    { prismaPath: "timesheet.employee.department.name",  type: "string" },
   departmentId:  { prismaPath: "timesheet.employee.departmentId",     type: "string" },
   siteId:        { prismaPath: "timesheet.employee.siteId",           type: "string" },
+  employeeId: { prismaPath: "timesheet.employee.id", type: "string" },
   exceptionType: { prismaPath: "exceptionType",                       type: "string" },
   occurredAt:    { prismaPath: "occurredAt",                          type: "date" },
   isResolved:    { prismaPath: "resolvedAt",                          type: "date" }, // not null = resolved

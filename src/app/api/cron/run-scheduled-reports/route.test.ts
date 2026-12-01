@@ -5,8 +5,17 @@ const { db, execute, sendReportEmail, isEmailConfigured } = vi.hoisted(() => ({
   db: {
     reportSchedule: { findMany: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     reportRun: { create: vi.fn(), update: vi.fn(), count: vi.fn() },
-    // The report's creator, for the sites it may show: "ga-admin" is held to Georgia.
-    employee: { findUnique: vi.fn(async ({ where }: { where: { userId: string } }) => (where.userId === "ga-admin" ? { id: "e-ga", role: "PAYROLL_ADMIN" } : null)) },
+    // The report's creator, for what it may show (reach.ts): "ga-admin" is held
+    // to Georgia, "hr-admin" reaches everyone, "mgr" is a supervisor with a team.
+    user: { findUnique: vi.fn(async () => ({ isSuperAdmin: false })) },
+    employee: {
+      findUnique: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        ({
+          "ga-admin": { id: "e-ga", role: "PAYROLL_ADMIN", tenantId: "t1", customRoleId: null },
+          "hr-admin": { id: "e-hr", role: "HR_ADMIN", tenantId: "t1", customRoleId: null },
+          mgr: { id: "e-mgr", role: "SUPERVISOR", tenantId: "t1", customRoleId: null },
+        })[where.userId] ?? null),
+    },
     hrSiteAccess: { findMany: vi.fn(async ({ where }: { where: { employeeId: string } }) => (where.employeeId === "e-ga" ? [{ siteId: "ga" }] : [])) },
   },
   execute: vi.fn(),
@@ -16,8 +25,9 @@ const { db, execute, sendReportEmail, isEmailConfigured } = vi.hoisted(() => ({
 
 vi.mock("@/lib/db", () => ({ db }));
 vi.mock("@/lib/reports/data-sources", () => ({
-  getDataSource: () => ({ execute, brand: "CloudTime" }),
+  getDataSource: (id: string) => ({ id, execute, brand: "CloudTime" }),
 }));
+vi.mock("@/lib/get-subordinate-ids", () => ({ getSubordinateIds: vi.fn(async (id: string) => (id === "e-mgr" ? ["p1", "p2"] : [])) }));
 vi.mock("@/lib/reports/email/send-report", () => ({ sendReportEmail, isEmailConfigured }));
 // Everyone on these schedules is in the company; the recipient rule has its own tests.
 vi.mock("@/lib/reports/recipients", () => ({ recipientsOutsideCompany: vi.fn(async () => []) }));
@@ -168,6 +178,23 @@ describe("run-scheduled-reports", () => {
     db.reportSchedule.findMany.mockResolvedValue([due({ report: { ...due().report, ownerId: "ga-admin" } })]);
     await call();
     expect(execute.mock.calls[0][0].filters).toEqual([{ field: "siteId", operator: "in", value: ["ga"] }]);
+  });
+
+  it("emails a manager's report for their team only, with no pay", async () => {
+    const report = { ...due().report, ownerId: "mgr", dataSource: "DAILY_HOURS", config: { columns: ["employeeName", "payRate"], dateRange: { type: "yesterday" } } };
+    db.reportSchedule.findMany.mockResolvedValue([due({ report })]);
+    await call();
+    const sent = execute.mock.calls[0][0];
+    expect(sent.filters).toEqual([{ field: "employeeId", operator: "in", value: ["p1", "p2"] }]);
+    expect(sent.columns).toEqual(["employeeName"]);
+  });
+
+  it("does not email a pay report for a creator who cannot see pay", async () => {
+    const report = { ...due().report, ownerId: "mgr", dataSource: "HOURS_AND_PAY" };
+    db.reportSchedule.findMany.mockResolvedValue([due({ report })]);
+    const res = await (await call()).json();
+    expect(execute).not.toHaveBeenCalled();
+    expect(res.errors).toBe(1);
   });
 
   it("emails an unrestricted creator's report as they set it", async () => {

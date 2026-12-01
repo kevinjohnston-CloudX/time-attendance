@@ -17,6 +17,7 @@ const fieldMap: FieldMap = {
   departmentId:  { prismaPath: "employee.departmentId",     type: "string" },
   site:          { prismaPath: "employee.site.name",        type: "string" },
   siteId:        { prismaPath: "employee.siteId",           type: "string" },
+  employeeId: { prismaPath: "employee.id", type: "string" },
   status:        { prismaPath: "status",                    type: "string" },
   payPeriodId:   { prismaPath: "payPeriodId",               type: "string" },
 };
@@ -196,9 +197,19 @@ const utcDate = (day: string) => new Date(`${day}T00:00:00.000Z`);
  * started on a day outside them is not in.
  */
 async function hoursOnDays(config: ReportConfig, tenantId: string, span: DaySpan): Promise<ReportResult> {
-  const filterWhere = buildWhereClause(config.filters, fieldMap) as Record<string, unknown>;
-  const employeeFilter = (filterWhere.employee as Record<string, unknown>) ?? {};
-  const statuses = statusesOf(filterWhere.status);
+  // The filters on the person and the one on the timecard's status are built
+  // on their own, as Daily hours builds them. Built together, two filters or
+  // more came back as one AND list with no person part, and every one of them
+  // was dropped: a report held to some sites, with one filter of its own,
+  // read every site.
+  const PERSON = "employee.";
+  const personFields: FieldMap = Object.fromEntries(
+    Object.entries(fieldMap)
+      .filter(([, f]) => f.prismaPath.startsWith(PERSON))
+      .map(([id, f]) => [id, { ...f, prismaPath: f.prismaPath.slice(PERSON.length) }]),
+  );
+  const employeeFilter = buildWhereClause(config.filters, personFields);
+  const statuses = statusesOf(buildWhereClause(config.filters, { status: fieldMap.status }).status);
   const period = { start: span.start, end: span.end, label: describeSpan(span) };
   const colById = Object.fromEntries(hoursSummarySource.columns.map((c) => [c.id, c]));
   const columns = config.columns
@@ -226,7 +237,7 @@ async function hoursOnDays(config: ReportConfig, tenantId: string, span: DaySpan
 
   const timesheetWhere = {
     payPeriodId: { in: periodIds },
-    ...(filterWhere.status !== undefined ? { status: filterWhere.status } : {}),
+    ...(statuses ? { status: { in: statuses } } : {}),
   } as Prisma.TimesheetWhereInput;
 
   const people = await db.employee.findMany({

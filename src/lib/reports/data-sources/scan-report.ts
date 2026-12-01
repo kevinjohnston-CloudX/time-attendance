@@ -123,6 +123,7 @@ function filterConditions(filters: FilterDef[]): Prisma.Sql[] {
   for (const f of filters) {
     const expr = {
       siteId: Prisma.sql`"siteIdF"`,
+      employeeId: Prisma.sql`"employeeId"`,
       departmentId: Prisma.sql`"departmentId"`,
       employeeName: Prisma.sql`"fullName"`,
       employeeCode: Prisma.sql`"employeeCode"`,

@@ -41,6 +41,7 @@ export const PERSON_FIELDS: FieldMap = {
   employeeCode: { prismaPath: "wmsId", type: "string" },
   departmentId: { prismaPath: "departmentId", type: "string" },
   siteId: { prismaPath: "siteId", type: "string" },
+  employeeId: { prismaPath: "id", type: "string" },
   isActive: { prismaPath: "isActive", type: "boolean" },
   supervisorId: { prismaPath: "supervisorId", type: "string" },
 };

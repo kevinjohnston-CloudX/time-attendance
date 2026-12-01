@@ -23,6 +23,7 @@ const fieldMap: FieldMap = {
   departmentId:  { prismaPath: "timesheet.employee.departmentId",     type: "string" },
   site:          { prismaPath: "timesheet.employee.site.name",        type: "string" },
   siteId:        { prismaPath: "timesheet.employee.siteId",           type: "string" },
+  employeeId: { prismaPath: "timesheet.employee.id", type: "string" },
   payType:       { prismaPath: "timesheet.employee.payType",          type: "string" },
   agencyId:      { prismaPath: "timesheet.employee.agencyId",         type: "string" },
   segmentDate:   { prismaPath: "segmentDate",                         type: "date" },

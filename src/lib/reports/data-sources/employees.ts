@@ -27,6 +27,7 @@ const fieldMap: FieldMap = {
   employeeCode: { prismaPath: "wmsId", type: "string" },
   isActive: { prismaPath: "isActive", type: "boolean" },
   siteId: { prismaPath: "siteId", type: "string" },
+  employeeId: { prismaPath: "id", type: "string" },
   departmentId: { prismaPath: "departmentId", type: "string" },
   agencyId: { prismaPath: "agencyId", type: "string" },
   supervisorId: { prismaPath: "supervisorId", type: "string" },
