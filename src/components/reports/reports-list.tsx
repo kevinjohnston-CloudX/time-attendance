@@ -168,7 +168,7 @@ export function ReportsList({
   const libraryMatches = STANDARD_REPORT_LIST.filter(
     (r) =>
       (!folder || r.folder === folder) &&
-      (!needle || `${r.name} ${r.saveName ?? ""} ${r.novaTimeName} ${r.description}`.toLowerCase().includes(needle))
+      (!needle || `${r.name} ${r.saveName ?? ""} ${r.novaTimeName ?? ""} ${r.description}`.toLowerCase().includes(needle))
   );
   const filtered = inView.filter(({ report }) => {
     // The owner is searchable because it is on the row: "Dana" has to find
@@ -585,7 +585,9 @@ function StandardLibrary({ reports }: { reports: StandardReport[] }) {
                     <span className="line-clamp-2" style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>
                       {r.description}
                     </span>
-                    <span style={{ font: "var(--type-caption1)", color: "var(--text-tertiary)" }}>In NovaTime: {r.novaTimeName}</span>
+                    {r.novaTimeName && (
+                      <span style={{ font: "var(--type-caption1)", color: "var(--text-tertiary)" }}>In NovaTime: {r.novaTimeName}</span>
+                    )}
                   </span>
                   <ChevronRight
                     className="mt-2.5 h-4 w-4 flex-none transition-transform group-hover:translate-x-0.5"

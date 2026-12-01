@@ -52,7 +52,8 @@ export function signers(signature: Signature): string[] {
  */
 export function describePrint(layout: PrintLayout | undefined, labelOf: (id: string) => string): string | null {
   const parts: string[] = [];
-  if (layout?.cards) parts.push("Each row as a card");
+  if (layout?.summary) parts.push("Totals only, one line per group");
+  if (layout?.cards) parts.push(`${parts.length ? "each" : "Each"} row as a card`);
   if (layout?.pageBreak) parts.push(`${parts.length ? "a" : "A"} page for each ${labelOf(layout.pageBreak).toLowerCase()}`);
   const who = layout?.signature ? signers(layout.signature).map((s) => s.replace(" signature", "").toLowerCase()) : [];
   if (layout?.signature) {

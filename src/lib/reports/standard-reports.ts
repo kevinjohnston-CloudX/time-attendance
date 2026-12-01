@@ -37,8 +37,8 @@ export interface StandardReport {
   name: string;
   /** What it is saved as by default, where the name alone repeats another folder's. */
   saveName?: string;
-  /** NovaTime's own name for it, so HR can find the one they used. */
-  novaTimeName: string;
+  /** NovaTime's own name for it, so HR can find the one they used. None for reports NovaTime never had. */
+  novaTimeName?: string;
   /** One plain line on what it answers. */
   description: string;
   source: DataSourceId;
@@ -53,7 +53,7 @@ export interface StandardReport {
   dates: StandardDates;
 }
 
-export const STANDARD_FOLDERS = ["Time and attendance", "Human resources", "Accruals", "Payroll"] as const;
+export const STANDARD_FOLDERS = ["Attendance", "Time and attendance", "Human resources", "Accruals", "Payroll"] as const;
 export type StandardFolder = (typeof STANDARD_FOLDERS)[number];
 
 /** The Detail report's columns, the same in both folders. */
@@ -77,7 +77,69 @@ const TIMESHEET_COLUMNS = [
 ];
 const BY_DAY: SortDef[] = [{ field: "date", direction: "asc" }];
 
+/**
+ * The Attendance reports start with Site and Department waiting to be picked
+ * (not applied until they are), and only the days someone clocked in.
+ */
+const ATTENDANCE_FILTERS: FilterDef[] = [
+  { field: "siteId", operator: "in", value: [] },
+  { field: "departmentId", operator: "in", value: [] },
+  { field: "attendance", operator: "in", value: ["Present"] },
+];
+const BY_NAME: SortDef[] = [{ field: "employeeName", direction: "asc" }];
+
 export const STANDARD_REPORTS: StandardReport[] = [
+  // ── Attendance ─────────────────────────────────────────────────────────
+  // Who was here and for how long, from the time clock (Yokasta, 12/01).
+  {
+    id: "daily-attendance",
+    folder: "Attendance",
+    name: "Daily attendance report",
+    description: "Everyone who clocked in on the day, by department, with their hours worked and a headcount under each department.",
+    source: "DAILY_HOURS",
+    columns: ["employeeName", "department", "workedMinutes"],
+    filters: ATTENDANCE_FILTERS,
+    groupBy: ["department"],
+    sortBy: BY_NAME,
+    dates: "yesterday",
+  },
+  {
+    id: "attendance-summary",
+    folder: "Attendance",
+    name: "Attendance summary by department",
+    description: "One line per department with its headcount and total hours worked.",
+    source: "DAILY_HOURS",
+    columns: ["department", "workedMinutes"],
+    filters: ATTENDANCE_FILTERS,
+    groupBy: ["department"],
+    layout: { summary: true },
+    dates: "yesterday",
+  },
+  {
+    id: "attendance-grid",
+    folder: "Attendance",
+    name: "Attendance grid",
+    description: "One row per employee and a column per date with the hours worked each day, days worked, and each day's headcount.",
+    source: "DAILY_HOURS",
+    columns: ["employeeName", "department", "workedMinutes"],
+    filters: ATTENDANCE_FILTERS,
+    sortBy: BY_NAME,
+    across: { field: "date", value: "workedMinutes" },
+    dates: "previousWeek",
+  },
+  {
+    id: "extended-shifts",
+    folder: "Attendance",
+    name: "Extended shift report",
+    description: "Everyone who worked 10 hours or more on the day, by department, with their clock in, clock out and hours worked.",
+    source: "DAILY_HOURS",
+    columns: ["employeeName", "department", "clockIn", "clockOut", "workedMinutes"],
+    filters: [...ATTENDANCE_FILTERS, { field: "hoursWorked", operator: "gte", value: "10" }],
+    groupBy: ["department"],
+    sortBy: [{ field: "workedMinutes", direction: "desc" }],
+    dates: "yesterday",
+  },
+
   // ── Time and attendance ────────────────────────────────────────────────
   {
     id: "summary",
