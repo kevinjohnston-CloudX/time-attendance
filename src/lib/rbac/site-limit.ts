@@ -15,5 +15,12 @@ import { db } from "@/lib/db";
 export async function siteLimit(ctx: { employeeId: string; role: string }): Promise<string[] | null> {
   if (ctx.role === "SYSTEM_ADMIN" || ctx.role === "SUPER_ADMIN" || !ctx.employeeId) return null;
   const rows = await db.hrSiteAccess.findMany({ where: { employeeId: ctx.employeeId }, select: { siteId: true } });
-  return rows.length > 0 ? rows.map((r) => r.siteId) : null;
+  if (rows.length > 0) return rows.map((r) => r.siteId);
+  // A role held to its people's own site: with no sites ticked, the site on
+  // their record, never every site. A role without it reads as before.
+  const me = await db.employee.findFirst({
+    where: { id: ctx.employeeId },
+    select: { siteId: true, customRole: { select: { ownSiteOnly: true } } },
+  });
+  return me?.customRole?.ownSiteOnly ? [me.siteId] : null;
 }

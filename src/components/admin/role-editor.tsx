@@ -223,9 +223,14 @@ type RoleData = {
   isSystem: boolean;
   canViewAs: boolean;
   liveAttendanceOnly?: boolean;
+  worksAtRank?: boolean;
+  ownSiteOnly?: boolean;
   permissions: { resource: string; action: string; scope: string }[];
   _count: { employees: number };
 };
+
+/** The built-in role a rank brings (rankRole), by the name people see. */
+const RANK_ROLE_NAME = ["Employee", "Supervisor", "Payroll Admin", "HR Admin", "HR Admin"];
 
 type AllRole = {
   id: string;
@@ -315,6 +320,9 @@ export function RoleEditor({
   const [rank, setRank] = useState(role?.rank ?? 0);
   const [canViewAs, setCanViewAs] = useState(role?.canViewAs ?? false);
   const [liveAttendanceOnly, setLiveAttendanceOnly] = useState(role?.liveAttendanceOnly ?? false);
+  const [worksAtRank, setWorksAtRank] = useState(role?.worksAtRank ?? false);
+  const [ownSiteOnly, setOwnSiteOnly] = useState(role?.ownSiteOnly ?? false);
+  const rankRoleName = RANK_ROLE_NAME[Math.min(Math.max(Math.trunc(rank) || 0, 0), 4)];
   const [permSet, setPermSet] = useState<Set<string>>(
     buildPermSet((role?.permissions ?? []) as PermissionEntry[])
   );
@@ -364,6 +372,8 @@ export function RoleEditor({
           rank,
           canViewAs: liveAttendanceOnly ? false : canViewAs,
           liveAttendanceOnly: isSystem ? undefined : liveAttendanceOnly,
+          worksAtRank: isSystem ? undefined : worksAtRank && !liveAttendanceOnly,
+          ownSiteOnly: isSystem ? undefined : ownSiteOnly,
           permissions,
         });
         if (!res.success) {
@@ -378,6 +388,8 @@ export function RoleEditor({
           rank,
           canViewAs: liveAttendanceOnly ? false : canViewAs,
           liveAttendanceOnly,
+          worksAtRank: worksAtRank && !liveAttendanceOnly,
+          ownSiteOnly,
           permissions,
         });
         if (!res.success) {
@@ -524,6 +536,44 @@ export function RoleEditor({
                 </span>
               </div>
               <Switch checked={liveAttendanceOnly} onChange={setLiveAttendanceOnly} />
+            </div>
+          )}
+
+          {!isSystem && (
+            <div
+              className={`${phone.switchRow} flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3`}
+              style={{ border: "1px solid var(--stroke-secondary)" }}
+            >
+              <div className="flex min-w-[240px] flex-1 flex-col gap-0.5">
+                <span className="wms-label">Built-in role access</span>
+                <span style={{ font: "var(--type-body2)", color: "var(--text-tertiary)", textWrap: "pretty" }}>
+                  {liveAttendanceOnly
+                    ? "Not available while the role is limited to Live Attendance."
+                    : rank < 1
+                      ? "Rank 0 is Employee, so this adds nothing until the rank is raised."
+                      : worksAtRank
+                        ? `People with this role also get what a ${rankRoleName} gets across CloudTime, such as team screens and web punch.`
+                        : `Off, people with this role count as an Employee outside the permissions below. On, they also get what a ${rankRoleName} gets.`}
+                </span>
+              </div>
+              <Switch checked={worksAtRank && !liveAttendanceOnly} onChange={setWorksAtRank} disabled={liveAttendanceOnly} />
+            </div>
+          )}
+
+          {!isSystem && (
+            <div
+              className={`${phone.switchRow} flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3`}
+              style={{ border: "1px solid var(--stroke-secondary)" }}
+            >
+              <div className="flex min-w-[240px] flex-1 flex-col gap-0.5">
+                <span className="wms-label">Own site only</span>
+                <span style={{ font: "var(--type-body2)", color: "var(--text-tertiary)", textWrap: "pretty" }}>
+                  {ownSiteOnly
+                    ? "People with this role reach only the site on their own employee record, unless Site access on their record names other sites."
+                    : "Off, people with this role and no sites ticked on their record reach every site."}
+                </span>
+              </div>
+              <Switch checked={ownSiteOnly} onChange={setOwnSiteOnly} />
             </div>
           )}
 

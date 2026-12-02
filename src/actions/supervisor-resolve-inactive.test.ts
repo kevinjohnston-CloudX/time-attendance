@@ -34,6 +34,7 @@ vi.mock("@/lib/timecards/supervisor-edits", () => ({
 vi.mock("@/lib/db", () => ({
   db: {
     hrSiteAccess: { findMany: async () => [] },
+    employee: { findFirst: async () => null },
     exception: {
       findUniqueOrThrow: async () => ({ id: "x1", timesheetId: "ts1", exceptionType: "ABSENT" }),
       update: async (args: unknown) => { h.updates.push(args); return { id: "x1" }; },

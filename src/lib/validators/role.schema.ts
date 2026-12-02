@@ -42,6 +42,8 @@ export const createRoleSchema = z.object({
   rank: z.number().int().min(0).max(4, "A role's rank goes from 0 (Employee) to 4 (System Admin)").default(0),
   canViewAs: z.boolean().optional(),
   liveAttendanceOnly: z.boolean().optional(),
+  worksAtRank: z.boolean().optional(),
+  ownSiteOnly: z.boolean().optional(),
   permissions: z.array(permissionEntrySchema),
 });
 
@@ -54,6 +56,8 @@ export const updateRoleSchema = z.object({
   rank: z.number().int().min(0).max(4, "A role's rank goes from 0 (Employee) to 4 (System Admin)").optional(),
   canViewAs: z.boolean().optional(),
   liveAttendanceOnly: z.boolean().optional(),
+  worksAtRank: z.boolean().optional(),
+  ownSiteOnly: z.boolean().optional(),
   permissions: z.array(permissionEntrySchema).optional(),
 });
 

@@ -6,7 +6,7 @@ import { withRBAC } from "@/lib/rbac/guard";
 import { writeAuditLog } from "@/lib/audit/logger";
 import { invalidateRoleCache } from "@/lib/rbac/permission-resolver";
 import { currentIdentity } from "@/lib/rbac/current";
-import { COMPANY_TOP_RANK } from "@/lib/rbac/roles";
+import { COMPANY_TOP_RANK, rankRole } from "@/lib/rbac/roles";
 import {
   createRoleSchema,
   updateRoleSchema,
@@ -22,6 +22,31 @@ import type { Permission } from "@/lib/rbac/permissions";
  * A role limited to Live Attendance never also gets View As: previewing other
  * roles is a way out of the one page, and the limit exists to leave none.
  */
+/**
+ * A role that works at its rank is never also limited to Live Attendance:
+ * the built-in role it brings opens other pages' screens, which the limit
+ * exists to keep shut. Built-in roles carry their own and take neither switch.
+ */
+function assertRoleSwitches(o: { isSystem?: boolean; worksAtRank?: boolean; ownSiteOnly?: boolean; liveAttendanceOnly?: boolean }) {
+  if (o.isSystem && (o.worksAtRank || o.ownSiteOnly)) {
+    throw new Error("Built-in roles keep their own access. Copy the role to use these settings.");
+  }
+  if (o.worksAtRank && o.liveAttendanceOnly) {
+    throw new Error("A role limited to Live Attendance can't also work at its rank. Turn one of them off.");
+  }
+}
+
+/**
+ * Everyone on a role takes the built-in role it now brings, so switching
+ * Works at its rank, or changing the rank while it is on, reaches people
+ * already on it and not only the next one given it. They see it from their
+ * next sign in. Off, they stand as Employee again, as before it was on.
+ */
+async function restampPeople(tenantId: string, roleId: string, built: string) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  await db.employee.updateMany({ where: { tenantId, customRoleId: roleId }, data: { role: built as any } });
+}
+
 function viewAsFor(liveAttendanceOnly: boolean | undefined, canViewAs: boolean | undefined) {
   return liveAttendanceOnly ? false : canViewAs;
 }
@@ -123,6 +148,7 @@ export const createRole = withRBAC(
     const data = createRoleSchema.parse(input);
     await assertRankAllowed(data.rank);
     await assertCanGrant(data.permissions);
+    assertRoleSwitches(data);
 
     const role = await db.customRole.create({
       data: {
@@ -132,6 +158,8 @@ export const createRole = withRBAC(
         rank: data.rank,
         canViewAs: viewAsFor(data.liveAttendanceOnly, data.canViewAs) ?? false,
         liveAttendanceOnly: data.liveAttendanceOnly ?? false,
+        worksAtRank: data.worksAtRank ?? false,
+        ownSiteOnly: data.ownSiteOnly ?? false,
         permissions: {
           create: data.permissions.map((p) => ({
             resource: p.resource,
@@ -181,6 +209,9 @@ export const updateRole = withRBAC(
       throw new Error("A built-in role cannot be limited to Live Attendance. Create a custom role for this.");
     }
     const liveAttendanceOnly = data.liveAttendanceOnly ?? existing.liveAttendanceOnly;
+    const worksAtRank = data.worksAtRank ?? existing.worksAtRank;
+    assertRoleSwitches({ isSystem: existing.isSystem, worksAtRank: data.worksAtRank, ownSiteOnly: data.ownSiteOnly });
+    assertRoleSwitches({ worksAtRank, liveAttendanceOnly });
 
     // Update role fields
     const role = await db.customRole.update({
@@ -192,8 +223,15 @@ export const updateRole = withRBAC(
         ...(data.canViewAs !== undefined && { canViewAs: viewAsFor(liveAttendanceOnly, data.canViewAs) }),
         ...(data.liveAttendanceOnly !== undefined && { liveAttendanceOnly: data.liveAttendanceOnly }),
         ...(liveAttendanceOnly && { canViewAs: false }),
+        ...(data.worksAtRank !== undefined && { worksAtRank: data.worksAtRank }),
+        ...(data.ownSiteOnly !== undefined && { ownSiteOnly: data.ownSiteOnly }),
       },
     });
+
+    // The built-in role its people stand as, when that is what changed.
+    if (!existing.isSystem && (worksAtRank !== existing.worksAtRank || (worksAtRank && role.rank !== existing.rank))) {
+      await restampPeople(tenantId, role.id, worksAtRank ? rankRole(role.rank) : "EMPLOYEE");
+    }
 
     // Replace permissions if provided
     if (data.permissions) {
@@ -217,8 +255,8 @@ export const updateRole = withRBAC(
       entityType: "ROLE",
       entityId: role.id,
       changes: {
-        before: { name: existing.name, rank: existing.rank, liveAttendanceOnly: existing.liveAttendanceOnly },
-        after: { name: role.name, rank: role.rank, liveAttendanceOnly: role.liveAttendanceOnly, permissions: data.permissions },
+        before: { name: existing.name, rank: existing.rank, liveAttendanceOnly: existing.liveAttendanceOnly, worksAtRank: existing.worksAtRank, ownSiteOnly: existing.ownSiteOnly },
+        after: { name: role.name, rank: role.rank, liveAttendanceOnly: role.liveAttendanceOnly, worksAtRank: role.worksAtRank, ownSiteOnly: role.ownSiteOnly, permissions: data.permissions },
       },
     });
 
@@ -283,6 +321,10 @@ export const duplicateRole = withRBAC(
         rank: source.rank,
         canViewAs: source.canViewAs,
         liveAttendanceOnly: source.liveAttendanceOnly,
+        // A copy of a built-in role is a custom role, which these were made for;
+        // copied from a custom role, they come along as they were.
+        worksAtRank: source.isSystem ? false : source.worksAtRank,
+        ownSiteOnly: source.isSystem ? false : source.ownSiteOnly,
         permissions: {
           create: source.permissions.map((p) => ({
             resource: p.resource,

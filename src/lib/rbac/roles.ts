@@ -33,6 +33,29 @@ export function companyRank(rank: number): number {
   return Math.min(Math.max(rank, 0), COMPANY_TOP_RANK);
 }
 
+/**
+ * The built-in role a custom role's people stand as when the role works at its
+ * rank: Supervisor, Payroll Admin or HR Admin. Never System Admin, which skips
+ * every permission check: a rank 4 role works as HR Admin at most.
+ */
+export function rankRole(rank: number): Role {
+  const order: Role[] = ["EMPLOYEE", "SUPERVISOR", "PAYROLL_ADMIN", "HR_ADMIN"];
+  return order[Math.min(Math.max(Math.trunc(rank), 0), order.length - 1)];
+}
+
+/**
+ * The built-in role stored on a person given this role. A built-in role keeps
+ * its own; a custom role is Employee unless it works at its rank.
+ */
+export function builtInRoleOf(
+  cr: { isSystem: boolean; name: string; rank: number; worksAtRank?: boolean | null } | null | undefined,
+  systemNames: Record<string, string>,
+): string {
+  if (!cr) return "EMPLOYEE";
+  if (cr.isSystem) return systemNames[cr.name] ?? "EMPLOYEE";
+  return cr.worksAtRank ? rankRole(cr.rank) : "EMPLOYEE";
+}
+
 export function isValidRole(value: unknown): value is Role {
   return ROLES.includes(value as Role);
 }

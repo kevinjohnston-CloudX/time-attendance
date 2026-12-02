@@ -3,8 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const granted = new Set<string>();
 // Site access rows: "me" is held to 0299 Rutherford.
 vi.mock("@/lib/db", () => ({
-  db: { hrSiteAccess: { findMany: async ({ where }: { where: { employeeId: string } }) => (where.employeeId === "me" ? [{ siteId: "rutherford" }] : []) } },
+  db: {
+    hrSiteAccess: { findMany: async ({ where }: { where: { employeeId: string } }) => (where.employeeId === "me" ? [{ siteId: "rutherford" }] : []) },
+    // Nobody here is on a role held to their own site (siteLimit reads it when no sites are ticked).
+    employee: { findFirst: async () => null },
+  },
 }));
+// The record lookups a test makes, without siteLimit's read of the caller's own role.
+const recordReads = (seen: unknown[]) => seen.filter((q) => "id" in ((q as { select?: object }).select ?? {}));
 vi.mock("@/lib/get-subordinate-ids", () => ({ getSubordinateIds: async () => [] }));
 vi.mock("./check-permission", () => ({ checkPermission: async (p: string) => granted.has(p) }));
 // The caller is a Payroll Admin (2); the person whose records they change is a System Admin (4).
@@ -83,7 +89,7 @@ describe("an employee record on the Employees screens", () => {
     db.employee = { findFirst: async (q: unknown) => { seen.push(q); return (q as { where: { id: string } }).where.id === "here" ? { id: "here" } : null; } };
     const { assertRecordInReach } = await import("./scope");
     await expect(assertRecordInReach(ctx, "here")).resolves.toBeUndefined();
-    expect(seen[0]).toEqual({ where: { id: "here", tenantId: "t", siteId: { in: ["rutherford"] } }, select: { id: true } });
+    expect(recordReads(seen)[0]).toEqual({ where: { id: "here", tenantId: "t", siteId: { in: ["rutherford"] } }, select: { id: true } });
     await expect(assertRecordInReach(ctx, "elsewhere")).rejects.toThrow("This employee isn't available to you");
   });
 
@@ -93,7 +99,7 @@ describe("an employee record on the Employees screens", () => {
     db.employee = { findFirst: async (q: unknown) => { seen.push(q); return { id: "x" }; } };
     const { assertRecordInReach } = await import("./scope");
     await assertRecordInReach({ ...ctx, employeeId: "other" }, "x");
-    expect(seen[0]).toEqual({ where: { id: "x", tenantId: "t" }, select: { id: true } });
+    expect(recordReads(seen)[0]).toEqual({ where: { id: "x", tenantId: "t" }, select: { id: true } });
   });
 });
 

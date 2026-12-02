@@ -30,7 +30,7 @@ import { activeChangeEvent, queueEmployeeEvent, sendSoon } from "@/lib/webhooks/
 import { currentIdentity } from "@/lib/rbac/current";
 import { employeeRank, forgetIdentity, type LiveIdentity } from "@/lib/rbac/identity";
 import { WAIT_RELEASE_NOTE } from "@/lib/engines/accrual-engine";
-import { ROLE_RANK, isValidRole, givesLiveAttendanceRoles, givesRank, editsPeers } from "@/lib/rbac/roles";
+import { ROLE_RANK, isValidRole, givesLiveAttendanceRoles, givesRank, editsPeers, builtInRoleOf } from "@/lib/rbac/roles";
 import { todayKey } from "@/lib/pay-rates";
 import { personTimeZone, timeZoneLabel } from "@/lib/utils/person-time-zone";
 import { rebuildSegments } from "@/lib/engines/segment-builder";
@@ -526,8 +526,8 @@ export const createEmployee = withRBAC(
       }
     } else {
       // Derive role enum from the provided customRoleId
-      const cr = await db.customRole.findFirst({ where: { id: resolvedCustomRoleId, tenantId }, select: { isSystem: true, name: true, rank: true } });
-      resolvedRole = (cr?.isSystem ? (SYSTEM_ROLE_NAME_TO_ENUM[cr.name] ?? "EMPLOYEE") : "EMPLOYEE") as typeof parsed.role;
+      const cr = await db.customRole.findFirst({ where: { id: resolvedCustomRoleId, tenantId }, select: { isSystem: true, name: true, rank: true, worksAtRank: true } });
+      resolvedRole = builtInRoleOf(cr, SYSTEM_ROLE_NAME_TO_ENUM) as typeof parsed.role;
       roleName = cr?.name ?? null;
       adminCustomRole = !!cr && !cr.isSystem && cr.rank >= ROLE_RANK.PAYROLL_ADMIN;
     }
@@ -841,9 +841,9 @@ export const updateEmployee = withRBAC(
     if (customRoleId !== undefined && customRoleId !== null) {
       const cr = await db.customRole.findFirst({
         where: { id: customRoleId, tenantId },
-        select: { isSystem: true, name: true },
+        select: { isSystem: true, name: true, rank: true, worksAtRank: true },
       });
-      derivedRole = cr?.isSystem ? (SYSTEM_ROLE_NAME_TO_ENUM[cr.name] ?? "EMPLOYEE") : "EMPLOYEE";
+      derivedRole = builtInRoleOf(cr, SYSTEM_ROLE_NAME_TO_ENUM);
       newRoleName = cr?.name ?? null;
     } else if (customRoleId === null) {
       newRoleName = null;
@@ -2305,7 +2305,7 @@ export const bulkCreateEmployees = withRBAC(
       db.department.findMany({ where: { isActive: true, tenantId } }),
       db.ruleSet.findMany({ where: { tenantId } }),
       db.employee.findMany({ where: { tenantId }, select: { id: true, employeeCode: true } }),
-      db.customRole.findMany({ where: { tenantId }, select: { id: true, name: true, rank: true, liveAttendanceOnly: true } }),
+      db.customRole.findMany({ where: { tenantId }, select: { id: true, name: true, rank: true, liveAttendanceOnly: true, isSystem: true, worksAtRank: true } }),
     ]);
     // The same rules as one at a time: only roles the importer may give (givesRank),
     // and a role limited to Live Attendance only from a System Admin.
@@ -2313,6 +2313,9 @@ export const bulkCreateEmployees = withRBAC(
     if (!me) throw new Error("FORBIDDEN");
     const roleRankById = new Map(customRoles.map((cr) => [cr.id, cr.rank]));
     const limitedRoleIds = new Set(customRoles.filter((cr) => cr.liveAttendanceOnly).map((cr) => cr.id));
+    // A custom role that works at its rank brings that built-in role, as one
+    // at a time does (builtInRoleOf); every other role id stays Employee here.
+    const rankRoleById = new Map(customRoles.filter((cr) => !cr.isSystem && cr.worksAtRank).map((cr) => [cr.id, builtInRoleOf(cr, SYSTEM_ROLE_NAME_TO_ENUM)]));
     const givesLimited = givesLiveAttendanceRoles(me);
     const tooSenior = (rank: number) => !givesRank(me, rank);
 
@@ -2484,9 +2487,9 @@ export const bulkCreateEmployees = withRBAC(
               tenantId,
               employeeCode: r.employeeCode,
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              role: (r.resolvedCustomRoleId ? "EMPLOYEE" : r.resolvedRole) as any,
+              role: (r.resolvedCustomRoleId ? rankRoleById.get(r.resolvedCustomRoleId) ?? "EMPLOYEE" : r.resolvedRole) as any,
               customRoleId: r.resolvedCustomRoleId ?? null,
-              webPunchEnabled: webPunchByDefault(r.resolvedCustomRoleId ? "EMPLOYEE" : (r.resolvedRole as Role)),
+              webPunchEnabled: webPunchByDefault((r.resolvedCustomRoleId ? rankRoleById.get(r.resolvedCustomRoleId) ?? "EMPLOYEE" : r.resolvedRole) as Role),
               siteId: r.siteId,
               departmentId: r.departmentId,
               ruleSetId: r.ruleSetId,
