@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db", () => ({ db: {} }));
-import { endsWait, waitEnds } from "./accrual-engine";
+import { endsWait, onLeaveAt, waitEnds } from "./accrual-engine";
 
 // Hire dates are kept at local midnight (04:00 EDT, 05:00 EST); postings at UTC midnight.
 const hired = (d: string) => new Date(`${d}T04:00:00Z`);
@@ -36,5 +36,23 @@ describe("the posting that releases it", () => {
     expect(endsWait(hired("2026-08-18"), 3, day("2026-11-17"), "ANNUALLY")).toBe(false);
     expect(endsWait(hired("2026-08-18"), 3, day("2026-11-18"), "ANNUALLY")).toBe(true);
     expect(endsWait(hired("2026-08-18"), 3, day("2026-11-19"), "ANNUALLY")).toBe(false);
+  });
+});
+
+describe("leave posted to someone on leave (12/02)", () => {
+  const at = (onLeave: boolean, since: string | null) => ({ onLeave, onLeaveSince: since ? day(since) : null });
+
+  it("posts as usual to someone not on leave", () => {
+    expect(onLeaveAt(at(false, null), "2026-12-05")).toBe(false);
+  });
+
+  it("posts nothing from the day the leave took effect", () => {
+    expect(onLeaveAt(at(true, "2026-11-30"), "2026-11-21")).toBe(false);
+    expect(onLeaveAt(at(true, "2026-11-30"), "2026-12-05")).toBe(true);
+    expect(onLeaveAt(at(true, "2026-12-05"), "2026-12-05")).toBe(true);
+  });
+
+  it("posts nothing to someone put on leave before the date was kept", () => {
+    expect(onLeaveAt(at(true, null), "2026-12-05")).toBe(true);
   });
 });

@@ -149,6 +149,13 @@ export const updateEmployeeSchema = z.object({
     z.literal(""),
     z.null(),
   ]).optional().transform((v) => (v === undefined ? undefined : v || null)),
+  // The day the leave took effect, as yyyy-MM-dd, where it is not the day
+  // HR sets it. Left out or blank: the day of the save (see updateEmployee).
+  onLeaveSince: z.union([
+    z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    z.literal(""),
+    z.null(),
+  ]).optional().transform((v) => (v === undefined ? undefined : v || null)),
   // The person's own time zone; empty means the site's.
   timeZone: z.union([
     z.string().refine((z) => { try { dateFormat("en-US", { timeZone: z }); return true; } catch { return false; } }, "Pick a time zone from the list"),
@@ -197,6 +204,8 @@ export const updateSiteSchema = siteSchema.extend({
   // Supervisors may edit the timecards of the people here, each change going
   // to HR for approval (lib/timecards/supervisor-edits).
   supervisorTimecardEdits: z.boolean().optional(),
+  // The people here may request their own leave (lib/leave-requests-open).
+  employeeLeaveRequests: z.boolean().optional(),
 });
 
 export const departmentSchema = z.object({

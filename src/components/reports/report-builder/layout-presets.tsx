@@ -55,12 +55,24 @@ export function presetsFor(columns: Column[], groupable: string[]): Preset[] {
     { id: "list", icon: LayoutList, title: "Detail list", body: "Every row, one after another, with no totals.", state: { groupBy: [], layout: {}, across: undefined } },
   ];
   const sums = ["site", "department"].filter(can);
-  if (sums.length) {
+  // By department alone, and by site then department where the report has both.
+  if (can("department")) {
     out.push({
       id: "totals",
       icon: Rows3,
-      title: sums.length === 2 ? "Subtotals by site and department" : "Subtotals by department",
-      body: "Every row in its group, with a subtotal and headcount under each group.",
+      title: "Subtotals by department",
+      body: "Every row in its department, with a subtotal and headcount under each one.",
+      state: { groupBy: ["department"], layout: {}, across: undefined },
+    });
+  }
+  if (sums.length === 2 || (sums.length === 1 && sums[0] !== "department")) {
+    out.push({
+      id: "totals-site",
+      icon: Rows3,
+      title: sums.length === 2 ? "Subtotals by site and department" : "Subtotals by site",
+      body: sums.length === 2
+        ? "Every row grouped by site, then department, with a subtotal and headcount under each group."
+        : "Every row in its site, with a subtotal and headcount under each one.",
       state: { groupBy: sums, layout: {}, across: undefined },
     });
   }

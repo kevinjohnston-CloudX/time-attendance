@@ -48,6 +48,8 @@ export async function GET(req: NextRequest) {
           where: {
             employeeId: actor.employeeId,
             accrualYear: getYear(new Date()),
+            // Leave that keeps no balance (Comp Time) has no number to show.
+            leaveType: { accrualTracked: true },
           },
           include: { leaveType: { select: { name: true } } },
         }),

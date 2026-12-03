@@ -174,4 +174,19 @@ describe("Employee record", () => {
     expect(updateHrSiteAccess).toHaveBeenCalledWith({ employeeId: "e1", siteIds: ["s2"] });
     expect(updateManagerDepartmentAccess).toHaveBeenCalledWith({ employeeId: "e1", departmentIds: ["d2"] });
   });
+
+  it("put on leave: asks when the leave took effect, and sends the date given (12/02)", async () => {
+    updateEmployee.mockClear();
+    render(<EditEmployeeForm {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(control("onLeaveSince")).toBeNull();
+
+    fireEvent.change(control("status"), { target: { value: "on-leave" } });
+    expect(screen.getByText(/No PTO accrues from then until they are back/)).toBeTruthy();
+    fireEvent.change(control("onLeaveSince"), { target: { value: "2026-11-30" } });
+
+    fireEvent.submit(control("name").form!);
+    await vi.waitFor(() => expect(updateEmployee).toHaveBeenCalled());
+    expect(updateEmployee.mock.calls[0][0]).toMatchObject({ isActive: true, onLeave: true, onLeaveSince: "2026-11-30" });
+  });
 });

@@ -15,6 +15,8 @@ const { db, execute, sendReportEmail, isEmailConfigured } = vi.hoisted(() => ({
           "hr-admin": { id: "e-hr", role: "HR_ADMIN", tenantId: "t1", customRoleId: null },
           mgr: { id: "e-mgr", role: "SUPERVISOR", tenantId: "t1", customRoleId: null },
         })[where.userId] ?? null),
+      // siteLimit's read of a creator's role (Own site only): none of these is on one.
+      findFirst: vi.fn(async () => null),
     },
     hrSiteAccess: { findMany: vi.fn(async ({ where }: { where: { employeeId: string } }) => (where.employeeId === "e-ga" ? [{ siteId: "ga" }] : [])) },
   },

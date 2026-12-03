@@ -40,6 +40,7 @@ import {
 import { personTimeZone } from "@/lib/utils/person-time-zone";
 import { hoursForTimesheets } from "@/lib/payroll/timecard-hours.server";
 import { NO_HOURS } from "@/lib/payroll/timecard-hours";
+import { forecastsCountingTowardAvailable } from "@/lib/leave-forecast.server";
 
 /**
  * The dashboard, as the portal design lays it out.
@@ -108,7 +109,8 @@ export default async function DashboardPage({
 
     employeeId
       ? db.leaveBalance.findMany({
-          where: { employeeId, accrualYear: year },
+          // Leave that keeps no balance (Comp Time) has no number to show.
+          where: { employeeId, accrualYear: year, leaveType: { accrualTracked: true } },
           include: { leaveType: { select: { name: true } } },
           orderBy: { leaveType: { name: "asc" } },
         })
@@ -149,6 +151,11 @@ export default async function DashboardPage({
     // HR's own step: leave a supervisor approved, waiting on HR.
     session?.user ? userHasPermission(session.user, "LEAVE_APPROVE_ANY") : false,
   ]);
+
+  // What each balance will still earn this year, where its policy counts that
+  // toward Available: the year's total less what has been used (12/02).
+  const stillToEarn =
+    employeeId && allLeaveBalances.length > 0 ? await forecastsCountingTowardAvailable(employeeId, now) : new Map<string, number>();
 
   // The building's own clock, for the dates and times this page prints. The
   // server's clock is UTC in production, so formatting the instant directly showed
@@ -783,8 +790,10 @@ export default async function DashboardPage({
                     const pending = myLeaveRequests
                       .filter((r) => r.leaveTypeId === b.leaveTypeId && r.status !== "APPROVED")
                       .reduce((sum, r) => sum + r.durationMinutes, 0);
-                    // Approved leave already came off the balance at approval.
-                    const remaining = b.balanceMinutes;
+                    // Approved leave already came off the balance at approval;
+                    // what is still to be earned this year counts, where the
+                    // policy says so, as on the accruals page.
+                    const remaining = b.balanceSeconds / 60 + (stillToEarn.get(b.leaveTypeId) ?? 0);
                     const note =
                       pending > 0
                         ? `${(pending / 60).toFixed(1)} h pending`

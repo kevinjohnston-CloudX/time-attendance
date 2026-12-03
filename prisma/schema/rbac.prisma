@@ -9,6 +9,14 @@ model CustomRole {
   /// Live Attendance is the only page: sign in lands there, every other page
   /// sends the person back, and its downloads are off.
   liveAttendanceOnly Boolean @default(false)
+  /// People on this role also get the built-in role of its rank (1 Supervisor,
+  /// 2 Payroll Admin, 3 HR Admin), which team screens, web punch and company
+  /// wide reach read. Off, a custom role's people stand as Employee outside its
+  /// permissions, as every custom role always has (builtInRoleOf).
+  worksAtRank Boolean @default(false)
+  /// People on this role with no sites ticked on their record reach only the
+  /// site on their own record, never every site (siteLimit).
+  ownSiteOnly Boolean @default(false)
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt

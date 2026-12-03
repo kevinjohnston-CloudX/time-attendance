@@ -4,8 +4,11 @@ import { auth } from "@/lib/auth";
 import { userHasPermission } from "@/lib/rbac/check-permission";
 import { getMyLeaveRequests, getMyLeaveBalances } from "@/actions/leave.actions";
 import { LEAVE_STATUS_LABEL, type LeaveRequestStatusValue } from "@/lib/state-machines/labels";
+import { leaveRequestsOpen } from "@/lib/leave-requests-open";
+import { forecastsCountingTowardAvailable } from "@/lib/leave-forecast.server";
 import {
   Badge,
+  Banner,
   Card,
   EmptyState,
   LinkButton,
@@ -65,9 +68,15 @@ export default async function MyLeavePage() {
   if (!session?.user) redirect(SESSION_ENDED_HREF);
   if (!await userHasPermission(session.user, "LEAVE_REQUEST_OWN")) redirect("/dashboard");
 
-  const [requestsResult, balancesResult] = await Promise.all([
+  const [requestsResult, balancesResult, canRequest, stillToEarn] = await Promise.all([
     getMyLeaveRequests(),
     getMyLeaveBalances(),
+    // Off until the person's site has been trained (leave-requests-open):
+    // balances and requests already filed still show, with no Request Leave.
+    session.user.employeeId ? leaveRequestsOpen(session.user.employeeId) : false,
+    // What each balance will still earn this year, where its policy counts
+    // that toward Available: the year's total less what has been used (12/02).
+    session.user.employeeId ? forecastsCountingTowardAvailable(session.user.employeeId) : new Map<string, number>(),
   ]);
 
   if (!requestsResult.success || !balancesResult.success) redirect("/dashboard");
@@ -118,22 +127,36 @@ export default async function MyLeavePage() {
         title="My Leave"
         subtitle="Balances, requests and upcoming time off"
         actions={
-          <LinkButton href="/leave/request" hierarchy="primary">
-            Request Leave
-          </LinkButton>
+          canRequest ? (
+            <LinkButton href="/leave/request" hierarchy="primary">
+              Request Leave
+            </LinkButton>
+          ) : undefined
         }
       />
+
+      {!canRequest && (
+        <Banner
+          tone="info"
+          title="Leave requests aren't open at your site yet"
+          body="To take time off, ask HR or your supervisor. They'll enter it on your timecard."
+        />
+      )}
 
       {balances.length > 0 && (
         <div className={`${styles.balances} ${BALANCE_GRID}`}>
           {balances.map((b) => {
-            const totalMinutes     = b.balanceMinutes + b.usedMinutes;
+            // The year's total, earned or still to be: hours left plus used.
+            const totalMinutes     = (b.balanceSeconds + b.usedSeconds) / 60 + (stillToEarn.get(b.leaveTypeId) ?? 0);
             const approvedMinutes  = approvedByType[`${b.leaveTypeId}:${b.accrualYear}`] ?? 0;
             const pendingMinutes   = pendingByType[`${b.leaveTypeId}:${b.accrualYear}`] ?? 0;
-            const remainingMinutes = Math.max(0, b.balanceMinutes);
+            const toEarn = stillToEarn.get(b.leaveTypeId) ?? 0;
+            const remainingMinutes = Math.max(0, b.balanceSeconds / 60 + toEarn);
             const booked = [
               approvedMinutes > 0 ? `${(approvedMinutes / 60).toFixed(2)} h booked` : null,
               pendingMinutes  > 0 ? `${(pendingMinutes  / 60).toFixed(2)} h pending` : null,
+              // Counted above, though not earned yet: it posts each pay period.
+              toEarn > 0 ? `includes ${(toEarn / 60).toFixed(2)} h still to earn this year` : null,
             ]
               .filter(Boolean)
               .join(" · ");
@@ -158,7 +181,7 @@ export default async function MyLeavePage() {
                   <div className="flex items-baseline justify-between gap-3">
                     <dt style={{ color: "var(--text-tertiary)" }}>Used</dt>
                     <dd className="tabular" style={{ margin: 0, color: "var(--text-secondary)" }}>
-                      {(b.usedMinutes / 60).toFixed(2)} h
+                      {(b.usedSeconds / 3600).toFixed(2)} h
                     </dd>
                   </div>
                 </dl>
@@ -184,12 +207,16 @@ export default async function MyLeavePage() {
             body={
               requests.length > 0
                 ? "Every request you have filed was cancelled. Cancelled requests are not listed here."
-                : "Requests you file appear here with their status, and stay visible until they are posted to payroll."
+                : canRequest
+                  ? "Requests you file appear here with their status, and stay visible until they are posted to payroll."
+                  : "Leave HR or your supervisor enters for you shows on your timecard."
             }
             action={
-              <LinkButton href="/leave/request" hierarchy="primary" size="sm">
-                Request Leave
-              </LinkButton>
+              canRequest ? (
+                <LinkButton href="/leave/request" hierarchy="primary" size="sm">
+                  Request Leave
+                </LinkButton>
+              ) : undefined
             }
           />
         ) : (

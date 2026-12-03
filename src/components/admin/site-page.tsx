@@ -77,6 +77,7 @@ export function SitePage({
         ...siteLanguages(form),
         isActive: form.get("isActive") === "true",
         supervisorTimecardEdits: form.get("supervisorTimecardEdits") === "true",
+        employeeLeaveRequests: form.get("employeeLeaveRequests") === "true",
       });
       if (!result.success) return setEditError(saveError(result.error));
       setEditing(false);

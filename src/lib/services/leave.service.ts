@@ -35,10 +35,15 @@ export async function getLeaveTypesCore(tenantId: string | null) {
   return types.map((t) => ({ ...t, noNote: leaveTypeTakesNoNote(protection, t.category) }));
 }
 
+/**
+ * A person's own balances this year. Leave that keeps no balance (Comp Time,
+ * a pay code only) is left out, as HR's Accruals list tucks it away (ticket
+ * 82791): a row of it would show a number nobody keeps.
+ */
 export async function getLeaveBalancesCore(employeeId: string) {
   const year = getYear(new Date());
   return db.leaveBalance.findMany({
-    where: { employeeId, accrualYear: year },
+    where: { employeeId, accrualYear: year, leaveType: { accrualTracked: true } },
     include: { leaveType: true },
   });
 }
