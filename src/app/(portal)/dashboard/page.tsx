@@ -109,7 +109,8 @@ export default async function DashboardPage({
 
     employeeId
       ? db.leaveBalance.findMany({
-          where: { employeeId, accrualYear: year },
+          // Leave that keeps no balance (Comp Time) has no number to show.
+          where: { employeeId, accrualYear: year, leaveType: { accrualTracked: true } },
           include: { leaveType: { select: { name: true } } },
           orderBy: { leaveType: { name: "asc" } },
         })
