@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight, Hourglass, Plus } from "lucide-react";
 import { isPhone } from "@/lib/phone";
+import { availableWithForecast } from "@/lib/leave-forecast";
 import accrualStyles from "./accruals.module.css";
 import {
   postAccrualCorrection,
@@ -119,15 +120,9 @@ function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/**
- * Hours available right now: the balance, less time still waiting for
- * approval. Approved time is not taken off again: approval already took it
- * off the balance.
- */
+/** Hours available, as every screen works it out (lib/leave-forecast). */
 function availableMinutes(row: BalanceRow): number {
-  const forecast =
-    row.forecastApplyToAvailable && row.forecastedMinutes != null ? row.forecastedMinutes : 0;
-  return row.balanceMinutes - row.pendingMinutes + forecast;
+  return availableWithForecast(row);
 }
 
 /** What the policy says should have posted by now, against what did. */
@@ -221,10 +216,13 @@ function AddEntryForm({
   row,
   employeeId,
   onClose,
+  onSaved,
 }: {
   row: BalanceRow;
   employeeId: string;
   onClose: () => void;
+  /** The entry is in: the ledger reads itself again to show it. */
+  onSaved: () => void;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -266,6 +264,7 @@ function AddEntryForm({
         note,
       });
       if (!result.success) { setError((result as { success: false; error: string }).error); return; }
+      onSaved();
       onClose();
       router.refresh();
     });
@@ -386,11 +385,14 @@ function CorrectionForm({
   employeeId,
   gap,
   onClose,
+  onSaved,
 }: {
   row: BalanceRow;
   employeeId: string;
   gap: number;
   onClose: () => void;
+  /** The correction is in: the ledger reads itself again to show it. */
+  onSaved: () => void;
 }) {
   const router = useRouter();
   const [note, setNote] = useState("");
@@ -409,6 +411,7 @@ function CorrectionForm({
         note,
       });
       if (!result.success) { setError((result as { success: false; error: string }).error); return; }
+      onSaved();
       onClose();
       router.refresh();
     });
@@ -495,6 +498,15 @@ function LedgerCard({
   const [addOpen, setAddOpen] = useState(false);
   const [fixOpen, setFixOpen] = useState(false);
   const cache = useRef<Map<number, DetailResult>>(new Map());
+  // Counts saves from Add entry and the correction. Each one forgets every
+  // year read so far and reads this one again, so the new entry shows the
+  // moment it is saved; it used to wait for the page to be reloaded, the
+  // years read before kept as they were (Florency, 12/02).
+  const [saves, setSaves] = useState(0);
+  const saved = () => {
+    cache.current.clear();
+    setSaves((n) => n + 1);
+  };
 
   useEffect(() => {
     const cached = cache.current.get(selectedYear);
@@ -508,7 +520,7 @@ function LedgerCard({
       })
       .catch(() => setError("Failed to load"))
       .finally(() => setLoading(false));
-  }, [employeeId, row.leaveTypeId, selectedYear]);
+  }, [employeeId, row.leaveTypeId, selectedYear, saves]);
 
   const years = result?.availableYears ?? [row.year];
   const isFiltered = !!(fromDate || toDate);
@@ -639,11 +651,11 @@ function LedgerCard({
       )}
 
       {canManage && fixOpen && gap !== null && (
-        <CorrectionForm row={row} employeeId={employeeId} gap={gap} onClose={() => setFixOpen(false)} />
+        <CorrectionForm row={row} employeeId={employeeId} gap={gap} onClose={() => setFixOpen(false)} onSaved={saved} />
       )}
 
       {canManage && addOpen && (
-        <AddEntryForm row={row} employeeId={employeeId} onClose={() => setAddOpen(false)} />
+        <AddEntryForm row={row} employeeId={employeeId} onClose={() => setAddOpen(false)} onSaved={saved} />
       )}
 
       {loading && (

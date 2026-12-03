@@ -36,7 +36,7 @@ export default async function PunchPage() {
 
   const employee = await db.employee.findUnique({
     where: { id: employeeId },
-    select: { timeZone: true, webPunchEnabled: true, ruleSetId: true, site: { select: { name: true, timezone: true } }, shift: { select: { name: true } } },
+    select: { timeZone: true, webPunchEnabled: true, ruleSetId: true, site: { select: { name: true, timezone: true, employeeLeaveRequests: true } }, shift: { select: { name: true } } },
   });
   // Their own rule set's period, on their building's day, as their timecard
   // is filed. It used to be whichever rule set's open period came back first,
@@ -121,12 +121,15 @@ export default async function PunchPage() {
       label: "Report a missed punch",
       detail: "Send a correction to your supervisor for approval.",
     },
-    {
-      href: "/leave/request",
-      icon: Plane,
-      label: "Request leave",
-      detail: "Choose your days and send them for approval.",
-    },
+    // Only where their site takes leave requests (leave-requests-open).
+    ...(employee?.site.employeeLeaveRequests
+      ? [{
+          href: "/leave/request",
+          icon: Plane,
+          label: "Request leave",
+          detail: "Choose your days and send them for approval.",
+        }]
+      : []),
     {
       href: "/time/timesheet",
       icon: ClipboardList,

@@ -41,6 +41,7 @@ import { hoursToSeconds, secondsToMinutes } from "@/lib/leave-time";
 import { agencyWhere, parseAgencyIds } from "@/lib/agency-filter";
 import { auditPageInReach } from "@/lib/audit/audit-reach";
 import { NotFoundError, assertBalanceChangeAllowed, assertNotSenior, assertRecordInReach, assertSiteInReach, siteInReach, siteLimit } from "@/lib/rbac/scope";
+import { nextOnLeaveSince } from "@/lib/on-leave-since";
 import { assertOwn, ownCompany } from "@/lib/rbac/company";
 import { forgetTabletLanguages } from "@/lib/timeclock/tablet-languages";
 import { recalculateOpenTimecardsAfterSave } from "@/lib/engines/recalculate-open";
@@ -736,7 +737,7 @@ export const updateEmployee = withRBAC(
     await keepVisitorShape(tenantId, parsed);
     const {
       employeeId, name, email, workEmail, role, customRoleId, supervisorId, siteId, departmentId, ruleSetId, shiftId, holidayRuleId, payCategoryId, payTypeId, isActive, onLeave, webPunchEnabled, wmsId, barcode, adpWorkerId,
-      adjustedHireDate, jobTitle, jobTitleId, agencyId, terminationReason, terminatedAt: terminatedAtInput, timeZone, payType, payRate, chargeRate, holidayRate, overtimeRate,
+      adjustedHireDate, jobTitle, jobTitleId, agencyId, terminationReason, terminatedAt: terminatedAtInput, onLeaveSince: onLeaveSinceInput, timeZone, payType, payRate, chargeRate, holidayRate, overtimeRate,
       phone, phone2, gender, maritalStatus,
       emergencyContact, emergencyPhone, emergencyRelationship,
       address1, address2, city, state, country, zipCode, preferredLanguage,
@@ -772,6 +773,21 @@ export const updateEmployee = withRBAC(
     }
     if (terminatedAt !== undefined && terminatedAt === currentTermDay) terminatedAt = undefined;
 
+    // The day the leave took effect follows the status as the termination
+    // date does (lib/on-leave-since). Leave accruals stop from it (12/02).
+    const currentLeaveDay = current.onLeaveSince ? current.onLeaveSince.toISOString().slice(0, 10) : null;
+    const willBeOnLeave = onLeave ?? current.onLeave;
+    const leaveSince = nextOnLeaveSince({
+      willBeActive,
+      willBeOnLeave,
+      wasActive: current.isActive,
+      wasOnLeave: current.onLeave,
+      currentDay: currentLeaveDay,
+      input: onLeaveSinceInput,
+      // Only read when it may be needed: a date is being set.
+      today: willBeActive && willBeOnLeave ? await siteToday(current.siteId, current.timeZone) : "",
+    });
+
     // The two sign in emails as they will be after this save. Blank clears
     // one; at least one stays, and a new address must not be anyone else's.
     const nextPersonal = email === undefined ? current.user.email : cleanEmail(email, "personal");
@@ -794,6 +810,7 @@ export const updateEmployee = withRBAC(
       roleChanges ||
       (isActive !== undefined && isActive !== current.isActive) ||
       terminatedAt !== undefined ||
+      leaveSince !== undefined ||
       (payType !== undefined && payType !== current.payType) ||
       moneyChanges(payRate, current.payRate) ||
       // Informational, but still pay: the same people may change them
@@ -897,6 +914,7 @@ export const updateEmployee = withRBAC(
           ...(agencyId !== undefined && { agencyRef: agencyId ? { connect: { id: agencyId } } : { disconnect: true } }),
           ...(terminationReason !== undefined && { terminationReason }),
           ...(terminatedAt !== undefined && { terminatedAt: terminatedAt ? new Date(terminatedAt + "T00:00:00.000Z") : null }),
+          ...(leaveSince !== undefined && { onLeaveSince: leaveSince ? new Date(leaveSince + "T00:00:00.000Z") : null }),
           ...(timeZone !== undefined && { timeZone }),
           ...(preferredLanguage !== undefined && { preferredLanguage }),
           ...(payType !== undefined && { payType }),
@@ -991,6 +1009,7 @@ export const updateEmployee = withRBAC(
     if (adpWorkerId !== undefined) diff("ADP Worker ID", current.adpWorkerId, adpWorkerId);
     if (terminationReason !== undefined) diff("Termination Reason", current.terminationReason, terminationReason);
     if (terminatedAt !== undefined) diff("Termination Date", currentTermDay, terminatedAt);
+    if (leaveSince !== undefined) diff("On Leave From", currentLeaveDay, leaveSince);
     if (adjustedHireDate !== undefined) {
       diff("Adjusted Hire Date", current.adjustedHireDate ? current.adjustedHireDate.toISOString().slice(0, 10) : null, adjustedHireDate);
     }
@@ -1554,10 +1573,13 @@ export const updateSite = withRBAC(
   "SITE_MANAGE",
   async ({ employeeId: actorId, tenantId }, input: UpdateSiteInput) => {
     if (!tenantId) throw new Error("Tenant context required");
-    const { siteId, isActive, address, primaryLanguage, additionalLanguages, supervisorTimecardEdits, ...rest } = updateSiteSchema.parse(input);
+    const { siteId, isActive, address, primaryLanguage, additionalLanguages, supervisorTimecardEdits, employeeLeaveRequests, ...rest } = updateSiteSchema.parse(input);
     // Found inside this company first: an id from another one answers the
     // same "not found" as an id that does not exist.
-    const own = await db.site.findFirst({ where: { id: siteId, tenantId }, select: { id: true, supervisorTimecardEdits: true } });
+    const own = await db.site.findFirst({
+      where: { id: siteId, tenantId },
+      select: { id: true, supervisorTimecardEdits: true, employeeLeaveRequests: true },
+    });
     if (!own) throw new Error("NOT_FOUND");
     const updated = await db.site.update({
       where: { id: own.id },
@@ -1571,19 +1593,32 @@ export const updateSite = withRBAC(
         ...(primaryLanguage !== undefined && { primaryLanguage }),
         ...(additionalLanguages !== undefined && { additionalLanguages: cleanLanguages(primaryLanguage, additionalLanguages) }),
         ...(supervisorTimecardEdits !== undefined && { supervisorTimecardEdits }),
+        ...(employeeLeaveRequests !== undefined && { employeeLeaveRequests }),
       },
     });
+    // Who let supervisors edit timecards here, or opened leave requests to
+    // the people here, or stopped either, and when.
+    const switched = [
+      ...(supervisorTimecardEdits !== undefined && supervisorTimecardEdits !== own.supervisorTimecardEdits
+        ? [{ field: "Supervisors can edit timecards", before: own.supervisorTimecardEdits, after: supervisorTimecardEdits }]
+        : []),
+      ...(employeeLeaveRequests !== undefined && employeeLeaveRequests !== own.employeeLeaveRequests
+        ? [{ field: "Employees can request leave", before: own.employeeLeaveRequests, after: employeeLeaveRequests }]
+        : []),
+    ];
     await writeAuditLog({
       tenantId,
       actorId,
       entityType: "EMPLOYEE",
       entityId: siteId,
       action: "SITE_UPDATED",
-      // Who let supervisors edit timecards here, or stopped them, and when.
-      ...(supervisorTimecardEdits !== undefined && supervisorTimecardEdits !== own.supervisorTimecardEdits
-        ? { changes: { field: "Supervisors can edit timecards", before: own.supervisorTimecardEdits, after: supervisorTimecardEdits } }
-        : {}),
+      ...(switched.length > 0 ? { changes: { fields: switched } } : {}),
     });
+    // My Leave and the punch page offer Request leave by this switch.
+    if (employeeLeaveRequests !== undefined && employeeLeaveRequests !== own.employeeLeaveRequests) {
+      revalidatePath("/leave");
+      revalidatePath("/time/punch");
+    }
     // Its tablets offer the new languages straight away on this server.
     forgetTabletLanguages(tenantId);
     revalidatePath("/admin/sites");

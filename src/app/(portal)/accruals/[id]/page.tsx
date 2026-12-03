@@ -12,7 +12,8 @@ import { db } from "@/lib/db";
 import { format, differenceInMonths, differenceInDays, addMonths } from "date-fns";
 import { parseUtcDate } from "@/lib/utils/date";
 import { NOVATIME_IMPORT_NOTE } from "@/lib/engines/novatime-import-leave";
-import { WAIT_RELEASE_NOTE } from "@/lib/engines/accrual-engine";
+import { onLeaveAt, WAIT_RELEASE_NOTE } from "@/lib/engines/accrual-engine";
+import { forecastedMinutes, tenureBasisDate } from "@/lib/leave-forecast";
 
 /**
  * One employee's accruals, on the design's doc template: the policies that
@@ -80,7 +81,15 @@ export default async function EmployeeAccrualsPage({
       // page, got "Page not found" on their own accruals.
       db.employee.findFirst({
         where: { id, tenantId: ownCompany(session.user.tenantId) },
-        select: { id: true, employeeCode: true, wmsId: true, hireDate: true, payCategoryId: true, user: { select: { name: true } } },
+        // Every date a policy can count tenure from (serviceMonthBasis). Only
+        // the hire date was read, so a policy counting from the adjusted hire
+        // date showed the hire date's tier: Wendelly Marte's Rate read 4.00
+        // and her forecast +8, where 4.62 posts (12/02).
+        select: {
+          id: true, employeeCode: true, wmsId: true, payCategoryId: true, user: { select: { name: true } },
+          hireDate: true, adjustedHireDate: true, titleChangeDate: true, orientationDate: true, userDate2: true,
+          onLeave: true, onLeaveSince: true,
+        },
       }),
       // The employee's own company's leave types. Every company's were listed,
       // so a second company (CloudTime Demo, a copy of the first) showed each
@@ -306,139 +315,6 @@ export default async function EmployeeAccrualsPage({
     return Math.round(accruedMinutes + missedPostings * avgRatePerPosting);
   }
 
-  function computeForecastedMinutes(
-    tiers: PolicyTier[],
-    rateMode: string,
-    postingFreq: string,
-    basisDate: Date,
-    cycleAnchor: Date,
-    fcMode: string,
-    fcMonths: number | null,
-    alreadyAccruedThisYear: number,
-    actualPostingCount: number,
-  ): number | null {
-    if (tiers.length === 0) return null;
-
-    const ms = 86400000;
-    const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    const daysInYear = isLeap ? 366 : 365;
-
-    function utcDay(d: Date) {
-      return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-    }
-
-    const todayUtc = utcDay(today);
-    const yearEndDate = new Date(Date.UTC(year, 11, 31));
-
-    let forecastEndDate: Date;
-    if (fcMode === "MONTHS" && fcMonths != null) {
-      const candidate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + fcMonths, today.getUTCDate()));
-      forecastEndDate = candidate < yearEndDate ? candidate : yearEndDate;
-    } else {
-      forecastEndDate = yearEndDate;
-    }
-
-    if (todayUtc >= forecastEndDate) return 0;
-    const forecastStart = new Date(todayUtc.getTime() + ms);
-
-    const tenureMonths = differenceInMonths(today, basisDate);
-    const tenureYears = Math.floor(tenureMonths / 12);
-    const currentTier = tiers.find(
-      (t) => t.minTenureMonths <= tenureMonths && (t.maxTenureMonths === null || tenureMonths < t.maxTenureMonths)
-    );
-    if (!currentTier) return 0;
-
-    const effectiveHours = currentTier.annualHours + tenureYears * currentTier.earnedHoursPerYear;
-    if (effectiveHours <= 0) return 0;
-
-    const annualCapMinutes = rateMode === "YEARLY" ? Math.round(effectiveHours * 60) : null;
-    const remainingBudget = annualCapMinutes !== null
-      ? Math.max(0, annualCapMinutes - alreadyAccruedThisYear)
-      : null;
-    if (remainingBudget !== null && remainingBudget <= 0) return 0;
-
-    function countPostings(from: Date, to: Date): number {
-      if (from > to) return 0;
-      function countAnchored(period: number): number {
-        const aDay = Math.floor(cycleAnchor.getTime() / ms);
-        const fDay = Math.floor(from.getTime() / ms);
-        const tDay = Math.floor(to.getTime() / ms);
-        const firstIdx = Math.ceil((fDay - aDay) / period);
-        const firstDay = aDay + firstIdx * period;
-        if (firstDay > tDay) return 0;
-        return Math.floor((tDay - firstDay) / period) + 1;
-      }
-      function countCalendar(monthDays: [number, number][]): number {
-        let count = 0;
-        for (let y = from.getUTCFullYear(); y <= to.getUTCFullYear(); y++) {
-          for (const [m, d] of monthDays) {
-            const p = new Date(Date.UTC(y, m, d));
-            if (p >= from && p <= to) count++;
-          }
-        }
-        return count;
-      }
-      switch (postingFreq) {
-        case "DAILY":          return Math.floor((to.getTime() - from.getTime()) / ms) + 1;
-        case "WEEKLY":         return countAnchored(7);
-        case "BI_WEEKLY":      return countAnchored(14);
-        case "SEMI_MONTHLY": { const md: [number, number][] = []; for (let m = 0; m < 12; m++) md.push([m,1],[m,15]); return countCalendar(md); }
-        case "MONTHLY":        return countCalendar(Array.from({length:12},(_,m)=>[m,1] as [number,number]));
-        case "EVERY_2_MONTHS": return countCalendar([[0,1],[2,1],[4,1],[6,1],[8,1],[10,1]]);
-        case "QUARTERLY":      return countCalendar([[0,1],[3,1],[6,1],[9,1]]);
-        case "EVERY_4_MONTHS": return countCalendar([[0,1],[4,1],[8,1]]);
-        case "SEMI_ANNUALLY":  return countCalendar([[0,1],[6,1]]);
-        case "ANNUALLY":       return countCalendar([[0,1]]);
-        case "ANNUALLY_HIRE": {
-          const anniv = new Date(Date.UTC(today.getUTCFullYear(), basisDate.getUTCMonth(), basisDate.getUTCDate()));
-          return (anniv >= from && anniv <= to) ? 1 : 0;
-        }
-        default: return 0;
-      }
-    }
-
-    let forecastMinutes: number;
-
-    if (postingFreq === "PER_PAY_PERIOD") {
-      if (rateMode === "PER_POSTING") {
-        // Interpolate remaining pay-period postings from actual count so far this year.
-        // elapsed = days from Jan 1 to today; remaining = days from today to forecastEndDate.
-        const yearStartUtc = new Date(Date.UTC(year, 0, 1));
-        const elapsedDays = Math.max(1, Math.floor((todayUtc.getTime() - yearStartUtc.getTime()) / ms));
-        const remainingDays = Math.max(0, Math.floor((forecastEndDate.getTime() - todayUtc.getTime()) / ms));
-        const remainingPostings = Math.round(actualPostingCount * (remainingDays / elapsedDays));
-        forecastMinutes = remainingPostings * Math.round(effectiveHours * 60);
-      } else if (rateMode === "YEARLY") {
-        const daysRemaining = Math.max(0, Math.floor((forecastEndDate.getTime() - todayUtc.getTime()) / ms));
-        forecastMinutes = Math.round(effectiveHours * 60 / daysInYear * daysRemaining);
-      } else {
-        return null;
-      }
-    } else {
-      const postings = countPostings(forecastStart, forecastEndDate);
-      const ratePerPosting = rateMode === "PER_POSTING"
-        ? Math.round(effectiveHours * 60)
-        : (() => {
-            const annualMins = effectiveHours * 60;
-            switch (postingFreq) {
-              case "DAILY":          return Math.round(annualMins / 365);
-              case "WEEKLY":         return Math.round(annualMins / 52);
-              case "BI_WEEKLY":      return Math.round(annualMins / 26);
-              case "SEMI_MONTHLY":   return Math.round(annualMins / 24);
-              case "MONTHLY":        return Math.round(annualMins / 12);
-              case "EVERY_2_MONTHS": return Math.round(annualMins / 6);
-              case "QUARTERLY":      return Math.round(annualMins / 4);
-              case "EVERY_4_MONTHS": return Math.round(annualMins / 3);
-              case "SEMI_ANNUALLY":  return Math.round(annualMins / 2);
-              default:               return Math.round(annualMins);
-            }
-          })();
-      forecastMinutes = postings * ratePerPosting;
-    }
-
-    return remainingBudget !== null ? Math.min(forecastMinutes, remainingBudget) : forecastMinutes;
-  }
-
   type PolicyRate = {
     tiers: PolicyTier[];
     basisDate: Date;
@@ -457,13 +333,7 @@ export default async function EmployeeAccrualsPage({
   const policySources = payCategoryWithPolicies?.ptoPolicies.map((l) => l.ptoPolicy) ?? [];
 
   for (const policy of policySources) {
-    const basisRaw =
-      policy.serviceMonthBasis === "ADJUSTED_HIRE_DATE" ? ((employee as { adjustedHireDate?: Date | null }).adjustedHireDate ?? employee.hireDate) :
-      policy.serviceMonthBasis === "TITLE_CHANGE_DATE"  ? ((employee as { titleChangeDate?: Date | null }).titleChangeDate ?? employee.hireDate) :
-      policy.serviceMonthBasis === "ORIENTATION_DATE"   ? ((employee as { orientationDate?: Date | null }).orientationDate ?? employee.hireDate) :
-      policy.serviceMonthBasis === "USER_DATE_2"        ? ((employee as { userDate2?: Date | null }).userDate2 ?? employee.hireDate) :
-      employee.hireDate;
-    const basisDate = basisRaw ?? employee.hireDate;
+    const basisDate = tenureBasisDate(policy.serviceMonthBasis, employee);
     const cycleAnchor = policy.postingAnchorDate ?? basisDate;
 
     for (const lt of leaveTypes) {
@@ -498,6 +368,15 @@ export default async function EmployeeAccrualsPage({
   // minutes made it 112.52 (lib/leave-time).
   const accrualSumMap   = new Map(accrualSums.map((s) => [s.leaveTypeId, (s._sum.deltaSeconds ?? 0) / 60]));
   const accrualCountMap = new Map(accrualSums.map((s) => [s.leaveTypeId, s._count.id ?? 0]));
+  const onLeaveNow = onLeaveAt(employee, today.toISOString().slice(0, 10));
+  // The latest posting this year, which the forecast counts on from.
+  const lastPostedMap = new Map(
+    (await db.leaveAccrualLedger.groupBy({
+      by: ["leaveTypeId"],
+      where: { employeeId: id, action: "ACCRUAL", payPeriodEnd: { gte: yearStart, lt: yearEnd } },
+      _max: { payPeriodEnd: true },
+    })).map((s) => [s.leaveTypeId, s._max.payPeriodEnd]),
+  );
   const adjustmentSumMap = new Map(adjustmentSums.map((s) => [s.leaveTypeId, (s._sum.deltaSeconds ?? 0) / 60]));
 
   const approvedMinutesMap = new Map<string, number>();
@@ -536,18 +415,22 @@ export default async function EmployeeAccrualsPage({
       expectedAccrualMinutes: policyRate
         ? computeExpectedMinutes(policyRate.tiers, policyRate.rateMode, policyRate.postingFreq, policyRate.basisDate, policyRate.cycleAnchor, alreadyAccruedThisYear, accrualCountMap.get(lt.id) ?? 0)
         : null,
+      // Worked out as the dashboard and My Leave do (lib/leave-forecast). On
+      // leave, nothing more posts until they are back (accrual-engine).
       forecastedMinutes: policyRate?.forecastEnabled
-        ? computeForecastedMinutes(
-            policyRate.tiers,
-            policyRate.rateMode,
-            policyRate.postingFreq,
-            policyRate.basisDate,
-            policyRate.cycleAnchor,
-            policyRate.forecastMode ?? "END_OF_YEAR",
-            policyRate.forecastMonths,
-            alreadyAccruedThisYear,
-            accrualCountMap.get(lt.id) ?? 0,
-          )
+        ? onLeaveNow ? 0 : forecastedMinutes({
+            tiers: policyRate.tiers,
+            rateMode: policyRate.rateMode,
+            postingFreq: policyRate.postingFreq,
+            basisDate: policyRate.basisDate,
+            cycleAnchor: policyRate.cycleAnchor,
+            forecastMode: policyRate.forecastMode ?? "END_OF_YEAR",
+            forecastMonths: policyRate.forecastMonths,
+            accruedThisYear: alreadyAccruedThisYear,
+            postingCountThisYear: accrualCountMap.get(lt.id) ?? 0,
+            lastPostedOn: lastPostedMap.get(lt.id) ?? null,
+            today,
+          })
         : null,
       forecastApplyToAvailable: policyRate?.forecastApplyToAvailable ?? false,
       netAdjustmentMinutes: adjustmentSumMap.has(lt.id) ? (adjustmentSumMap.get(lt.id) ?? 0) : null,

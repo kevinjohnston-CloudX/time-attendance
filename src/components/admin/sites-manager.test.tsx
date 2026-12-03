@@ -36,3 +36,27 @@ describe("Site languages", () => {
     expect(siteLanguages(sent!)).toEqual({ primaryLanguage: "en", additionalLanguages: ["pt"] });
   });
 });
+
+describe("Employees can request leave (12/02)", () => {
+  afterEach(cleanup);
+
+  it("starts as the site has it, and sends the switch with the form", () => {
+    let sent: FormData | null = null;
+    render(
+      <SiteDialog
+        site={{ ...(site as object), employeeLeaveRequests: false } as never}
+        pending={false}
+        error={null}
+        onSubmit={(f) => { sent = f; }}
+        onClose={() => {}}
+      />,
+    );
+    const toggle = screen.getByRole("switch", { name: "Employees can request leave" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/HR adds their leave on the timecard/)).toBeTruthy();
+
+    fireEvent.click(toggle);
+    fireEvent.submit(toggle.closest("form")!);
+    expect(sent!.get("employeeLeaveRequests")).toBe("true");
+  });
+});

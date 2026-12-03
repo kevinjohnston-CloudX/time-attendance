@@ -71,6 +71,7 @@ export function SitesManager({ sites }: { sites: Site[] }) {
               siteId: (editing as Site).id,
               isActive: form.get("isActive") === "true",
               supervisorTimecardEdits: form.get("supervisorTimecardEdits") === "true",
+              employeeLeaveRequests: form.get("employeeLeaveRequests") === "true",
             });
       if (!result.success) return setError(saveError(result.error));
       close();
@@ -233,6 +234,27 @@ function SupervisorEditsField({ defaultOn }: { defaultOn: boolean }) {
 }
 
 /**
+ * Whether the people at this site may request their own leave (12/02). Off
+ * until a site has been trained: HR enters their leave on the timecard, and a
+ * supervisor can still submit it for them. Sent with the form as
+ * "employeeLeaveRequests".
+ */
+function LeaveRequestsField({ defaultOn }: { defaultOn: boolean }) {
+  const [on, setOn] = useState(defaultOn);
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-1.5">
+      <input type="hidden" name="employeeLeaveRequests" value={on ? "true" : "false"} />
+      <Switch checked={on} onChange={setOn} label="Employees can request leave" />
+      <span style={{ font: "var(--type-caption1)", color: "var(--text-tertiary)" }}>
+        {on
+          ? "People here request their own leave from My Leave and the app, and it goes to their supervisor and HR for approval."
+          : "People here can see their leave balances but not request leave. HR adds their leave on the timecard, or a supervisor submits it for them."}
+      </span>
+    </div>
+  );
+}
+
+/**
  * Add or edit one site. Also used from the site's own page.
  *
  * <p>One column, in the order someone describes a building: what it is
@@ -334,6 +356,7 @@ export function SiteDialog({
         {!TABLETS_USE_LANGUAGES && " Tablets start doing this with their next app update."}
       </p>
       {site && <SupervisorEditsField defaultOn={site.supervisorTimecardEdits} />}
+      {site && <LeaveRequestsField defaultOn={site.employeeLeaveRequests} />}
       {site && (
         <StatusField defaultActive={site.isActive} hint="An inactive site stays on the records that already use it." />
       )}

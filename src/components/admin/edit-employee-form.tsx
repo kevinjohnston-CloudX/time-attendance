@@ -184,6 +184,8 @@ type Values = {
   webPunch: "on" | "off";
   terminationReason: string;
   terminatedAt: string;
+  /** The day the leave took effect, where not the day it is set (12/02). */
+  onLeaveSince: string;
   adjustedHireDate: string;
   wmsId: string;
   barcode: string;
@@ -427,6 +429,7 @@ export function EditEmployeeForm({
       terminationReason: employee.terminationReason ?? "",
       // Stored as the day at midnight UTC; read as that day, not the viewer's clock.
       terminatedAt: employee.terminatedAt ? new Date(employee.terminatedAt).toISOString().slice(0, 10) : "",
+      onLeaveSince: employee.onLeaveSince ? new Date(employee.onLeaveSince).toISOString().slice(0, 10) : "",
       adjustedHireDate: employee.adjustedHireDate ? format(parseUtcDate(employee.adjustedHireDate), "yyyy-MM-dd") : "",
       wmsId: employee.wmsId ?? "",
       barcode: employee.barcode ?? "",
@@ -645,6 +648,7 @@ export function EditEmployeeForm({
         case "agencyId":
         case "adjustedHireDate":
         case "terminatedAt":
+        case "onLeaveSince":
         case "timeZone":
         case "preferredLanguage":
           out[k] = val || null;
@@ -1273,6 +1277,16 @@ export function EditEmployeeForm({
                       {text("terminationReason")}
                     </Field>
                   </>
+                ) : v.status === "on-leave" ? (
+                  <Field
+                    label="On leave from"
+                    htmlFor="f-onLeaveSince"
+                    read={v.onLeaveSince ? format(new Date(`${v.onLeaveSince}T12:00:00`), "MMM d, yyyy") : null}
+                    hint="The day the leave took effect. Left blank, it is today. No PTO accrues from then until they are back."
+                    readHint={v.onLeaveSince ? undefined : "Not given: no PTO accrues while they are on leave."}
+                  >
+                    {text("onLeaveSince", { type: "date" })}
+                  </Field>
                 ) : null}
 
                 <Field

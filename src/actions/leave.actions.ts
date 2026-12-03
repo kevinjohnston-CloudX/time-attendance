@@ -36,6 +36,7 @@ import {
 import { ownCompany } from "@/lib/rbac/company";
 import { alertLeaveDecided, alertLeaveSubmitted, alertLeaveWaitingOnHr } from "@/lib/push/leave-alerts";
 import { withoutVisitors } from "@/lib/utils/client-badge";
+import { assertLeaveRequestsOpen } from "@/lib/leave-requests-open";
 
 // ─── Employee actions ─────────────────────────────────────────────────────────
 
@@ -64,10 +65,11 @@ export const getMyLeaveBalances = withRBAC(
   }
 );
 
-/** Create a leave request in DRAFT status. */
+/** Create a leave request in DRAFT status, where the person's site takes requests. */
 export const createLeaveRequest = withRBAC(
   "LEAVE_REQUEST_OWN",
   async ({ employeeId }, input: RequestLeaveInput) => {
+    await assertLeaveRequestsOpen(employeeId);
     const request = await createLeaveRequestCore(employeeId, input);
     revalidatePath("/leave");
     return request;
@@ -79,6 +81,7 @@ export const submitLeaveRequest = withRBAC(
   "LEAVE_REQUEST_OWN",
   async ({ employeeId, tenantId }, input: LeaveRequestIdInput) => {
     const { leaveRequestId } = leaveRequestIdSchema.parse(input);
+    await assertLeaveRequestsOpen(employeeId);
     const updated = await submitLeaveRequestCore(employeeId, tenantId, leaveRequestId);
     // After the response: a phone notification never slows or fails the submit.
     after(() => alertLeaveSubmitted(leaveRequestId));

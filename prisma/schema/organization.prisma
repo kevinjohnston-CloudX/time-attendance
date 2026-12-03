@@ -108,6 +108,11 @@ model Site {
   /// makes on rows of regular hours, and every one waits for HR to approve it
   /// (TimecardEditRequest). Georgia first; switched per site on its page.
   supervisorTimecardEdits Boolean @default(false)
+  /// Whether the people here may request their own leave, from My Leave and
+  /// the app (12/02). Off: HR enters their leave on the timecard, and a
+  /// supervisor can still submit it for them. Off until a site has been
+  /// trained; Georgia, which requested leave in NovaTime, starts on.
+  employeeLeaveRequests Boolean @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -193,6 +198,12 @@ model Employee {
   shiftId      String?
   isActive     Boolean  @default(true)
   onLeave      Boolean  @default(false)
+  /// The day the leave took effect (12/02), as yyyy-MM-dd at UTC midnight
+  /// like terminatedAt: the date HR gives, or the day they set it. Cleared
+  /// when the person is back. No leave posts from a pay period ending on or
+  /// after it; null on someone on leave (set before this) is on leave as of
+  /// every posting.
+  onLeaveSince DateTime?
   /// May punch from the Punch Clock page (and the phone app). Off, the time
   /// clock tablets are the only way in; missed punch requests still work.
   webPunchEnabled Boolean @default(false)

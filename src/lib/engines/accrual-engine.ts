@@ -51,6 +51,20 @@ function utcDayOf(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
 
+/**
+ * Whether someone earns nothing from a posting because they are on leave
+ * (12/02): HR's rule is no leave accrues while on leave. On leave as of the
+ * posting's day (yyyy-MM-dd): their leave took effect on or before it
+ * (Employee.onLeaveSince), or they were put on leave before the date was kept
+ * and have none. The balance reset and carry over still happen; only the
+ * posting is skipped, and postings start again once they are back.
+ */
+export function onLeaveAt(e: { onLeave: boolean; onLeaveSince: Date | null }, postingDay: string): boolean {
+  if (!e.onLeave) return false;
+  if (!e.onLeaveSince) return true;
+  return e.onLeaveSince.toISOString().slice(0, 10) <= postingDay;
+}
+
 export function endsWait(basis: Date, months: number, postingDay: Date, freq: AccrualPostingFreq): boolean {
   const end = waitEnds(basis, months);
   const cycle = CYCLE_DAYS[freq];
@@ -269,6 +283,7 @@ export async function postAccruals(payPeriodId: string, employeeIds?: string[]):
         id: true, siteId: true, payCategoryId: true, hireDate: true,
         adjustedHireDate: true, titleChangeDate: true,
         orientationDate: true, userDate2: true,
+        onLeave: true, onLeaveSince: true,
       },
     }),
     db.leaveType.findMany({ where: { isActive: true, tenantId: payPeriod.tenantId } }),
@@ -580,6 +595,11 @@ export async function postAccruals(payPeriodId: string, employeeIds?: string[]):
         alreadyResetThisYear.add(resetKey);
       }
 
+      // On leave by the period's last day: nothing posts, after the reset and
+      // carry over above (12/02). ppEndIncl is that day at local midnight.
+      const lastDay = `${ppEndIncl.getFullYear()}-${String(ppEndIncl.getMonth() + 1).padStart(2, "0")}-${String(ppEndIncl.getDate()).padStart(2, "0")}`;
+      if (onLeaveAt(employee, lastDay)) continue;
+
       // Compute posting rate in minutes.
       // In PER_POSTING mode the stored value IS the per-posting amount, so there
       // is no meaningful yearly cap — the posting frequency controls cadence.
@@ -663,6 +683,7 @@ export async function runDailyAccruals(runDate?: Date): Promise<{ posted: number
         id: true, siteId: true, tenantId: true, payCategoryId: true, hireDate: true,
         adjustedHireDate: true, titleChangeDate: true,
         orientationDate: true, userDate2: true,
+        onLeave: true, onLeaveSince: true,
       },
     }),
     db.leaveType.findMany({ where: { isActive: true } }),
@@ -1047,6 +1068,11 @@ export async function runDailyAccruals(runDate?: Date): Promise<{ posted: number
 
       // If no accrual fires today (reset-only day), we're done for this pair
       if (!accrualFires) continue;
+
+      // On leave: nothing posts, after the reset and carry over above (12/02).
+      // A new hire's wait ending today still releases what it held: that day
+      // does not come again, and the hours were earned before the leave.
+      if (onLeaveAt(employee, postingDate.toISOString().slice(0, 10)) && !releasing) continue;
 
       // ppy is unused for non-PER_PAY_PERIOD freqs (computeRate uses hardcoded divisors)
       let rate = computeRate(activeFreq!, rateMode, effectiveAnnualHours, 0) * postingCount;

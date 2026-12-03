@@ -6,6 +6,7 @@ import {
   ForbiddenError,
 } from "@/lib/mobile-auth";
 import { submitLeaveRequestCore } from "@/lib/services/leave.service";
+import { leaveRequestsOpen, LEAVE_REQUESTS_OFF_ERROR } from "@/lib/leave-requests-open";
 
 /** POST — submit a DRAFT leave request */
 export async function POST(
@@ -15,6 +16,8 @@ export async function POST(
   try {
     const actor = await authenticateMobile(req);
     requirePermission(actor, "LEAVE_REQUEST_OWN");
+    // Only where the person's site takes leave requests (leave-requests-open).
+    if (!(await leaveRequestsOpen(actor.employeeId))) throw new ForbiddenError(LEAVE_REQUESTS_OFF_ERROR);
 
     const { id } = await params;
     const updated = await submitLeaveRequestCore(
