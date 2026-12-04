@@ -710,6 +710,27 @@ async function fillClockTimes(dayMap: Map<string, DayRow>) {
     byEmployee.set(p.employeeId, list);
   }
 
+  // Meals punched with Start meal and End meal: taken off the hours, but they
+  // are not clock punches, so the Punches column never showed them and a
+  // California timesheet read as if no meal was taken (ticket 84115). Read on
+  // their own so the clock in and clock out logic above stays as it is.
+  const mealPunches = await db.punch.findMany({
+    where: {
+      ...CLOCK_PUNCH_WHERE,
+      punchType: { in: ["MEAL_START", "MEAL_END"] },
+      employeeId: { in: [...new Set(days.map((d) => d.employeeId))] },
+      roundedTime: { gte: from, lt: to },
+    },
+    select: { employeeId: true, punchType: true, roundedTime: true },
+    orderBy: { roundedTime: "asc" },
+  });
+  const mealsByEmployee = new Map<string, typeof mealPunches>();
+  for (const p of mealPunches) {
+    const list = mealsByEmployee.get(p.employeeId) ?? [];
+    list.push(p);
+    mealsByEmployee.set(p.employeeId, list);
+  }
+
   for (const day of days) {
     const list = byEmployee.get(day.employeeId) ?? [];
     const ins = list.filter((p) => p.punchType === "CLOCK_IN" && siteDay(p.roundedTime, day.timezone) === day.date);
@@ -729,7 +750,33 @@ async function fillClockTimes(dayMap: Map<string, DayRow>) {
         return `${siteClock(i.roundedTime, day.timezone)} – ${out}`;
       })
       .join(", ");
+    const meals = mealBreaksText(
+      (mealsByEmployee.get(day.employeeId) ?? []).filter((p) => siteDay(p.roundedTime, day.timezone) === day.date),
+      day.timezone,
+    );
+    if (meals) day.punchPairs += `, ${meals}`;
   }
+}
+
+/**
+ * A day's meal punches as "meal 12:20 PM – 12:51 PM", each start with the end
+ * that follows it; a lone one says which end is missing. Exported for its test.
+ */
+export function mealBreaksText(meals: { punchType: string; roundedTime: Date }[], timezone: string): string {
+  const out: string[] = [];
+  for (let i = 0; i < meals.length; i++) {
+    const p = meals[i];
+    const next = meals[i + 1];
+    if (p.punchType === "MEAL_START" && next?.punchType === "MEAL_END") {
+      out.push(`meal ${siteClock(p.roundedTime, timezone)} – ${siteClock(next.roundedTime, timezone)}`);
+      i++;
+    } else if (p.punchType === "MEAL_START") {
+      out.push(`meal ${siteClock(p.roundedTime, timezone)} – no meal end`);
+    } else {
+      out.push(`meal end ${siteClock(p.roundedTime, timezone)}, no meal start`);
+    }
+  }
+  return out.join(", ");
 }
 
 /**
