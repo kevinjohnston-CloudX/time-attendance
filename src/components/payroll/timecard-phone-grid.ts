@@ -32,11 +32,14 @@ export type GridColumn =
  */
 const AREAS: Record<string, string[]> = {
   // A day: its date and total, the two punches, the hours, then the pickers.
+  // The meal takes the icon track beside it: a punched meal's times ("12:20 PM
+  // –" over "12:54 PM", ticket 84115) are wider than a quarter. Delete sits
+  // with the pickers, where that track was empty.
   day: [
     "day day total total chev",
     "in in out out notes",
-    "reg ot dt meal del",
-    "pay pay reason reason .",
+    "reg ot dt meal meal",
+    "pay pay reason reason del",
   ],
   // A second pair of punches on the same day.
   more: ["day day total total chev", "in in out out notes", "pay pay pay pay del"],

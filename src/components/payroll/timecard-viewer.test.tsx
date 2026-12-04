@@ -283,6 +283,29 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
     expect(screen.queryByRole("button", { name: "Add time" })).toBeNull();
   });
 
+  // Ticket 84115: Eddie Marin and Jeremy Stamas take lunch with Start meal and
+  // End meal. The rows come from clock punches only, so HR saw one line and no
+  // meal, and took the meal for never recorded.
+  it("shows a meal punched with the meal buttons in the Meal break column", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true, punches: [
+      punch("i2", "CLOCK_IN", "2026-10-13T12:00:00.000Z"),
+      punch("m1", "MEAL_START", "2026-10-13T16:20:00.000Z"),
+      punch("m2", "MEAL_END", "2026-10-13T16:51:00.000Z"),
+      punch("o2", "CLOCK_OUT", "2026-10-13T20:40:00.000Z"),
+    ] });
+    expect(screen.getByText("Meal break")).not.toBeNull();
+    // Two halves, so a narrow phone cell breaks between them.
+    expect(within(row(/Tue, Oct 13/)).getByText("12:20 PM –")).not.toBeNull();
+    expect(within(row(/Tue, Oct 13/)).getByText("12:51 PM")).not.toBeNull();
+  });
+
+  it("has no Meal break column with no meal punches, no premiums and no automatic meal", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true });
+    expect(screen.queryByText("Meal break")).toBeNull();
+  });
+
   it("sends a changed time and the missing clock out to HR together, and applies nothing", async () => {
     at("2026-10-15T16:00:00Z");
     submitTimecardEdits.mockClear();

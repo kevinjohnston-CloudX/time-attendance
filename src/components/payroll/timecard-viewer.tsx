@@ -1391,6 +1391,35 @@ export function TimecardViewer({
     );
   }
 
+  /**
+   * The day's meals punched with Start meal and End meal, each as its two
+   * halves ("12:20 PM –", "12:51 PM") so a narrow phone cell breaks between
+   * them. The rows are built from clock ins and clock outs only, so these meals
+   * were taken off the hours but showed only inside the opened day, and HR
+   * read them as never recorded (ticket 84115). A meal clocked out and back in
+   * already shows as two rows and is not repeated here.
+   */
+  function mealBreaksOn(dayPunches: TimecardPunch[]): [string, string][] {
+    const clock = (p: TimecardPunch) => format(atSite(p.roundedTime), "h:mm a");
+    const meals = dayPunches
+      .filter((p) => p.punchType === "MEAL_START" || p.punchType === "MEAL_END")
+      .sort((a, b) => parseISO(a.roundedTime).getTime() - parseISO(b.roundedTime).getTime());
+    const out: [string, string][] = [];
+    for (let i = 0; i < meals.length; i++) {
+      const p = meals[i];
+      const next = meals[i + 1];
+      if (p.punchType === "MEAL_START" && next?.punchType === "MEAL_END") {
+        out.push([`${clock(p)} –`, clock(next)]);
+        i++;
+      } else if (p.punchType === "MEAL_START") {
+        out.push([`${clock(p)} –`, "no meal end"]);
+      } else {
+        out.push(["No meal start,", `ended ${clock(p)}`]);
+      }
+    }
+    return out;
+  }
+
   function toggleDay(dayKey: string) {
     setExpandedDays((prev) => {
       const next = new Set(prev);
@@ -2143,7 +2172,9 @@ export function TimecardViewer({
   const hasMealPremiums =
     (timecard?.segments.some(s => s.segmentType === "MEAL_PREMIUM") ?? false) ||
     (timecard?.mealPremiumWaivers.length ?? 0) > 0;
-  const showMealColumn = effectiveAutoDeductMeal || hasMealPremiums;
+  // A meal punched with Start meal and End meal shows its times in the column.
+  const hasPunchedMeals = timecard?.punches.some((p) => p.punchType === "MEAL_START" || p.punchType === "MEAL_END") ?? false;
+  const showMealColumn = effectiveAutoDeductMeal || hasMealPremiums || hasPunchedMeals;
 
   // Column count for colSpan on expanded rows
   // Base: chevron + date + notes-icon + in + out + reg + ot + dt + total = 9
@@ -3023,6 +3054,19 @@ export function TimecardViewer({
                       const { reg, ot, dt, total: dailyTotal } = dayHours(daySegments);
 
                       const pairs = buildPunchPairs(dayPunches);
+                      const dayMeals = mealBreaksOn(dayPunches);
+                      const mealTimes = dayMeals.length > 0 ? (
+                        <div className="flex flex-col" title="Meal punched with Start meal and End meal">
+                          {dayMeals.map(([from, to], i) => (
+                            // One line on a desktop row, like every other cell; a phone's
+                            // quarter width cell breaks between the halves.
+                            <span key={i} className={phone ? "flex flex-wrap gap-x-1" : "flex flex-nowrap gap-x-1"} style={{ font: "var(--type-body2)", color: "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>
+                              <span className="whitespace-nowrap">{from}</span>
+                              <span className="whitespace-nowrap">{to}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null;
                       const firstIn = pairs[0]?.inPunch ?? undefined;
                       const lastOut = pairs[0]?.outPunch ?? undefined;
 
@@ -3447,7 +3491,9 @@ export function TimecardViewer({
                                 on its own line below instead, so the day row stays quiet. */}
                             {showMealColumn && !effectiveAutoDeductMeal && (
                               <td className="px-3 py-1 text-left">
-                                <span style={{ font: "var(--type-body2)", color: "var(--text-disabled)" }}>—</span>
+                                {dayMeals.length > 0 ? mealTimes : (
+                                  <span style={{ font: "var(--type-body2)", color: "var(--text-disabled)" }}>—</span>
+                                )}
                               </td>
                             )}
                             {showMealColumn && effectiveAutoDeductMeal && (() => {
@@ -3464,6 +3510,10 @@ export function TimecardViewer({
                                     <span title="Waiting for approval">
                                       <Badge tone="info" size="sm">{waiverWaiting.waive ? "Waive: waiting" : "Unwaive: waiting"}</Badge>
                                     </span>
+                                  ) : mealTimes ? (
+                                    // A punched meal: nothing is deducted automatically that day
+                                    // (applyAutoMealDeduction), so there is nothing to waive.
+                                    mealTimes
                                   ) : hoursEnteredOnly || totalWorkForThreshold <= effectiveMealBreakAfterMinutes ? (
                                     <span style={{ font: "var(--type-body2)", color: "var(--text-disabled)" }}>—</span>
                                   ) : effectiveHasWaiver ? (
