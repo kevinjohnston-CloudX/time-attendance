@@ -3,6 +3,7 @@ import { writeAuditLog } from "@/lib/audit/logger";
 import type { Punch, RuleSet } from "@prisma/client";
 import type { TxClient } from "@/types/prisma";
 import { personTimeZone } from "@/lib/utils/person-time-zone";
+import { assertNoNewLunchOutsideShift } from "@/lib/utils/lunch-order";
 
 interface CorrectionInput {
   originalPunchId: string;
@@ -65,6 +66,19 @@ export async function createCorrectionPunch(
     original.employee.shift,
     personTimeZone(original.employee, "UTC"),
   );
+
+  // A clock out moved before that day's lunch, or a lunch moved after the
+  // clock out, is refused (ticket 84115).
+  if (original.timesheetId) {
+    const current = await tx.punch.findMany({
+      where: { timesheetId: original.timesheetId, isApproved: true, correctedById: null },
+      select: { id: true, punchType: true, roundedTime: true, stateBefore: true },
+    });
+    assertNoNewLunchOutsideShift(current, [
+      ...current.filter((p) => p.id !== original.id),
+      { punchType: original.punchType, roundedTime, stateBefore: original.stateBefore },
+    ]);
+  }
 
   const correction = await tx.punch.create({
     data: {
