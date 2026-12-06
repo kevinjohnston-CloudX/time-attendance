@@ -28,6 +28,7 @@ import { splitNote, useFirstPieces } from "@/lib/engines/leave-use-first";
 import { clockAt, dayAt, hoursLabel, noteTimecardChange } from "@/lib/timecards/change-note";
 import { dateFormat } from "@/lib/utils/date-format";
 import { byPunchTime } from "@/lib/utils/punch-order";
+import { assertNoNewLunchOutsideShift } from "@/lib/utils/lunch-order";
 import { assertTimecardLeaveCovered } from "@/lib/services/leave.service";
 
 /** A pay code by its name, for a change note. */
@@ -343,6 +344,13 @@ async function saveManualPunches(
     }
     rows.push({ punchType, punchTime, reason, punchDate, roundedTime, inheritedPayCodeId });
   }
+
+  // A clock out added before that day's lunch is refused (ticket 84115).
+  const current = await db.punch.findMany({
+    where: { timesheetId, isApproved: true, correctedById: null },
+    select: { punchType: true, roundedTime: true, stateBefore: true },
+  });
+  assertNoNewLunchOutsideShift(current, [...current, ...rows.map((r) => ({ punchType: r.punchType, roundedTime: r.roundedTime, stateBefore: "OUT" }))]);
 
   await db.$transaction(async (tx) => {
     for (const { punchType, punchTime, reason, punchDate, roundedTime, inheritedPayCodeId } of rows) {

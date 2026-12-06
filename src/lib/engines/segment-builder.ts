@@ -213,15 +213,26 @@ export function computeSegments(
   let openStart: Date | null = carryIn ? truncToMin(carryIn.openStart) : null;
   let openState: ActiveState | null = carryIn?.openState ?? null;
   let openPunch: Punch | null = null;
+  // The local day of the last punch that left the person clocked out.
+  let lastOutDay: string | null = null;
+  const localDay = (d: Date) => dateFormat("en-CA", { timeZone: timezone }).format(d);
 
   for (const punch of punches) {
     const punchMin = truncToMin(punch.roundedTime);
+
+    // A punch that expects an open shift after the person already clocked out
+    // the same day (a clock out moved to before that day's lunch punches, or a
+    // leftover clock out from an edit) credits nothing. Recovering from
+    // midnight here counted hours nobody worked: Eddie Marin, 11/23, 12:00 AM
+    // to 12:20 PM (ticket 84115). If the day ends open, it is still flagged
+    // as a missed punch.
+    const afterClockOutSameDay = !openState && punch.stateBefore !== "OUT" && lastOutDay === localDay(punchMin);
 
     // Orphan recovery: this punch expects to close an active segment (stateBefore !== OUT)
     // but nothing is open — the matching clock-in was in a previous pay period or is missing.
     // Use the start of the punch's local calendar day as the implicit open (floored to
     // periodStart so we never credit time before this period began).
-    if (!openState && punch.stateBefore !== "OUT") {
+    if (!openState && punch.stateBefore !== "OUT" && !afterClockOutSameDay) {
       const dayStartUtc = startOfDayInTz(punchMin, timezone);
       const floor = periodStart && periodStart > dayStartUtc ? truncToMin(periodStart) : dayStartUtc;
       openStart = floor;
@@ -261,6 +272,8 @@ export function computeSegments(
       openStart = punchMin;
       openState = punch.stateAfter as ActiveState;
       openPunch = punch;
+    } else {
+      lastOutDay = localDay(punchMin);
     }
   }
 
@@ -1114,6 +1127,7 @@ async function rebuildSegmentsInTransaction(
           adjustedHireDate: true,
           dateOfBirth: true,
           timeZone: true,
+          siteId: true,
           site: { select: { timezone: true } },
           shift: {
             select: {
@@ -1633,6 +1647,7 @@ async function rebuildSegmentsInTransaction(
     punches,
     timesheet.employee.shift?.workDays,
     timesheet.employee.isActive,
+    tenantId ? await siteHolidayDays(tenantId, timesheet.employee.siteId, bounds.firstDay, bounds.lastDay) : new Set(),
   );
 
   // Working time checks, for a rule set that follows one country's law (EU
@@ -1645,11 +1660,50 @@ async function rebuildSegmentsInTransaction(
 }
 
 /**
+ * The company holidays a building keeps between two calendar days, both
+ * inclusive ("yyyy-MM-dd"), on the day observed. A building keeps a holiday
+ * when it is on the holiday rule of anyone working there: the rule decides
+ * who is paid for the day, not whether the building is open. People with no
+ * holiday pay ("No Holiday", agency staff) were flagged absent for
+ * Thanksgiving, 11/26, at a building nobody was expected at (ticket 84140).
+ * Holidays assigned to no rule are left out, so another country's holiday in
+ * the same company never closes a building here.
+ */
+export async function siteHolidayDays(tenantId: string, siteId: string, firstDay: string, lastDay: string): Promise<Set<string>> {
+  const first = new Date(`${firstDay}T00:00:00.000Z`);
+  const last = new Date(`${lastDay}T00:00:00.000Z`);
+  const holidays = await db.holiday.findMany({
+    where: {
+      tenantId,
+      isActive: true,
+      OR: [{ date: { gte: first, lte: last } }, { observedDate: { gte: first, lte: last } }],
+      holidayRules: { some: { holidayRule: { employees: { some: { siteId, isActive: true } } } } },
+    },
+    select: { date: true, observedDate: true },
+  });
+  const days = new Set<string>();
+  for (const h of holidays) {
+    // Stored at UTC midnight: the UTC day, whatever the server's time zone.
+    const ds = (h.observedDate ?? h.date).toISOString().slice(0, 10);
+    if (ds >= firstDay && ds <= lastDay) days.add(ds);
+  }
+  return days;
+}
+
+/**
  * Creates ABSENT exceptions for past days in the pay period that have no punch
  * or leave activity, and auto-resolves open ABSENT exceptions for days that now
- * have activity.
+ * have activity, or that are one of the building's holidays.
+ *
+ * <p>A day somebody resolved by hand is never raised again. Only the open
+ * ones used to be checked, so every recalculation (each punch, and the 6 AM
+ * job) raised a resolved absence back: one supervisor resolved the same day
+ * three times, another one seven (ticket 84140). An absence changes no hours,
+ * so the person's note is the answer for that day. One auto-resolved because
+ * the day got activity is still raised again if that activity goes.
+ * Exported for its test.
  */
-async function syncAbsentExceptions(
+export async function syncAbsentExceptions(
   timesheetId: string,
   timezone: string,
   // The period's first and last calendar day, both inclusive ("yyyy-MM-dd").
@@ -1658,6 +1712,8 @@ async function syncAbsentExceptions(
   punches: Punch[],
   shiftWorkDays?: number[],
   raiseNew = true,
+  // The building's holidays ("yyyy-MM-dd"), from siteHolidayDays.
+  holidays: Set<string> = new Set(),
 ): Promise<void> {
   // Today in the site timezone.
   const todayStr = dateFormat("en-CA", { timeZone: timezone }).format(new Date());
@@ -1689,7 +1745,7 @@ async function syncAbsentExceptions(
   while (dateStr < todayStr && dateStr <= periodEndStr) {
     const dow = new Date(dateStr + "T12:00:00.000Z").getUTCDay();
     const isScheduledDay = !shiftWorkDays || shiftWorkDays.includes(dow);
-    if (isScheduledDay && !punchedDays.has(dateStr) && !leaveDays.has(dateStr) && !workDays.has(dateStr)) {
+    if (isScheduledDay && !holidays.has(dateStr) && !punchedDays.has(dateStr) && !leaveDays.has(dateStr) && !workDays.has(dateStr)) {
       absentDays.add(dateStr);
     }
     const d = new Date(dateStr + "T00:00:00.000Z");
@@ -1697,18 +1753,20 @@ async function syncAbsentExceptions(
     dateStr = d.toISOString().slice(0, 10);
   }
 
-  // Fetch all currently open ABSENT exceptions for this timesheet.
-  const openExceptions = await db.exception.findMany({
-    where: { timesheetId, exceptionType: "ABSENT", resolvedAt: null },
-    select: { id: true, occurredAt: true },
+  // The open ABSENT exceptions for this timesheet, and the ones a person
+  // resolved, whose days are answered.
+  const existing = await db.exception.findMany({
+    where: { timesheetId, exceptionType: "ABSENT", OR: [{ resolvedAt: null }, { resolvedById: { not: null } }] },
+    select: { id: true, occurredAt: true, resolvedAt: true },
   });
   const openByDate = new Map<string, string>(
-    openExceptions.map((e) => [format(e.occurredAt, "yyyy-MM-dd"), e.id])
+    existing.filter((e) => !e.resolvedAt).map((e) => [format(e.occurredAt, "yyyy-MM-dd"), e.id])
   );
+  const answeredDays = new Set(existing.filter((e) => e.resolvedAt).map((e) => format(e.occurredAt, "yyyy-MM-dd")));
 
-  // Create an exception for each absent day that has no open exception yet.
+  // Create an exception for each absent day that has no open or answered exception yet.
   for (const ds of absentDays) {
-    if (raiseNew && !openByDate.has(ds)) {
+    if (raiseNew && !openByDate.has(ds) && !answeredDays.has(ds)) {
       // Use noon UTC so the date displays correctly in any timezone (UTC midnight
       // would appear as the previous evening in negative-offset timezones like EDT).
       const occurredAt = new Date(ds + "T12:00:00.000Z");
@@ -1728,15 +1786,17 @@ async function syncAbsentExceptions(
     }
   }
 
-  // Auto-resolve open ABSENT exceptions for days that now have activity.
+  // Auto-resolve open ABSENT exceptions for days that now have activity, that
+  // are a holiday at the building, or that a person already resolved (a copy
+  // raised again before resolutions stuck).
   for (const [ds, exId] of openByDate) {
-    if (!absentDays.has(ds)) {
+    const resolution = !absentDays.has(ds)
+      ? holidays.has(ds) ? "Auto-resolved: company holiday" : "Auto-resolved: activity recorded for this day"
+      : answeredDays.has(ds) ? "Auto-resolved: this day was already resolved" : null;
+    if (resolution) {
       await db.exception.update({
         where: { id: exId },
-        data: {
-          resolvedAt: new Date(),
-          resolution: "Auto-resolved: activity recorded for this day",
-        },
+        data: { resolvedAt: new Date(), resolution },
       });
     }
   }

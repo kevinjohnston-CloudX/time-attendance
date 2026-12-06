@@ -742,20 +742,51 @@ async function fillClockTimes(dayMap: Map<string, DayRow>) {
     // out on file belongs to a later shift.
     const next = list.find((p) => p.roundedTime > lastIn);
     day.clockOut = next?.punchType === "CLOCK_OUT" ? next.roundedTime : null;
-    // Every shift of the day, as a timesheet prints them: in to out, each pair.
-    day.punchPairs = ins
-      .map((i) => {
-        const after = list.find((p) => p.roundedTime > i.roundedTime);
-        const out = after?.punchType === "CLOCK_OUT" ? siteClock(after.roundedTime, day.timezone) : "no clock out";
-        return `${siteClock(i.roundedTime, day.timezone)} – ${out}`;
-      })
-      .join(", ");
-    const meals = mealBreaksText(
+    day.punchPairs = punchPairsText(
+      ins,
+      list,
       (mealsByEmployee.get(day.employeeId) ?? []).filter((p) => siteDay(p.roundedTime, day.timezone) === day.date),
       day.timezone,
     );
-    if (meals) day.punchPairs += `, ${meals}`;
   }
+}
+
+type TimedPunch = { punchType: string; roundedTime: Date };
+
+/**
+ * Every shift of the day, as a timesheet prints them: in to out, each pair. A
+ * meal punched with Start meal and End meal splits its shift in two, as a
+ * meal clocked out and back in at the kiosk already reads ("6:56 AM –
+ * 12:20 PM, 12:51 PM – 3:32 PM"), the way the timecard rows show it (ticket
+ * 84115). A meal with no end, or outside any shift, is written after them.
+ * `ins` are the day's clock ins, `clocks` the person's clock punches in
+ * order, `meals` the day's meal punches in order. Exported for its test.
+ */
+export function punchPairsText(ins: TimedPunch[], clocks: TimedPunch[], meals: TimedPunch[], timezone: string): string {
+  const matched: [TimedPunch, TimedPunch][] = [];
+  for (let i = 0; i < meals.length; i++) {
+    if (meals[i].punchType === "MEAL_START" && meals[i + 1]?.punchType === "MEAL_END") {
+      matched.push([meals[i], meals[i + 1]]);
+      i++;
+    }
+  }
+  const used = new Set<TimedPunch>();
+  const shifts = ins.map((i) => {
+    const after = clocks.find((p) => p.roundedTime > i.roundedTime);
+    const out = after?.punchType === "CLOCK_OUT" ? after : null;
+    const times: string[] = [siteClock(i.roundedTime, timezone)];
+    for (const [start, end] of matched) {
+      if (used.has(start) || start.roundedTime < i.roundedTime || (out && end.roundedTime > out.roundedTime)) continue;
+      used.add(start).add(end);
+      times.push(siteClock(start.roundedTime, timezone), siteClock(end.roundedTime, timezone));
+    }
+    times.push(out ? siteClock(out.roundedTime, timezone) : "no clock out");
+    const pairs: string[] = [];
+    for (let k = 0; k < times.length; k += 2) pairs.push(`${times[k]} – ${times[k + 1]}`);
+    return pairs.join(", ");
+  });
+  const rest = mealBreaksText(meals.filter((m) => !used.has(m)), timezone);
+  return [...shifts, ...(rest ? [rest] : [])].join(", ");
 }
 
 /**

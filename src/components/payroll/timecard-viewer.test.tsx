@@ -23,7 +23,7 @@ vi.mock("@/components/payroll/timecard-lock-control", () => ({ TimecardLockContr
 vi.mock("@/components/layout/navigation-progress", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }), useNavigationTarget: () => null }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }), useSearchParams: () => new URLSearchParams(), usePathname: () => "/payroll/timecards" }));
 
-import { TimecardViewer } from "./timecard-viewer";
+import { TimecardViewer, buildPunchPairs } from "./timecard-viewer";
 
 afterEach(cleanup);
 
@@ -284,20 +284,66 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
   });
 
   // Ticket 84115: Eddie Marin and Jeremy Stamas take lunch with Start meal and
-  // End meal. The rows come from clock punches only, so HR saw one line and no
-  // meal, and took the meal for never recorded.
-  it("shows a meal punched with the meal buttons in the Meal break column", () => {
+  // End meal. The rows came from clock punches only, so HR saw one line and no
+  // meal. California HR reads a meal from the rows, as a meal clocked out and
+  // back in shows: two rows, split at the meal.
+  const mealDay = [
+    punch("i2", "CLOCK_IN", "2026-10-13T12:00:00.000Z"),
+    punch("m1", "MEAL_START", "2026-10-13T16:20:00.000Z"),
+    punch("m2", "MEAL_END", "2026-10-13T16:51:00.000Z"),
+    punch("o2", "CLOCK_OUT", "2026-10-13T20:40:00.000Z"),
+  ];
+  const next = (label: RegExp) => row(label).nextElementSibling as HTMLElement;
+  const timesIn = (tr: HTMLElement) => [...tr.querySelectorAll("button")].filter((b) => /AM|PM/.test(b.textContent ?? "")).map((b) => b.textContent);
+
+  it("splits a shift at a meal punched with the meal buttons, as a meal clocked out and in reads", () => {
     at("2026-10-15T16:00:00Z");
-    renderSup({ hr: true, punches: [
-      punch("i2", "CLOCK_IN", "2026-10-13T12:00:00.000Z"),
-      punch("m1", "MEAL_START", "2026-10-13T16:20:00.000Z"),
-      punch("m2", "MEAL_END", "2026-10-13T16:51:00.000Z"),
-      punch("o2", "CLOCK_OUT", "2026-10-13T20:40:00.000Z"),
-    ] });
+    renderSup({ hr: true, punches: mealDay });
+    expect(timesIn(row(/Tue, Oct 13/))).toEqual(["8:00 AM", "12:20 PM"]);
+    expect(timesIn(next(/Tue, Oct 13/))).toEqual(["12:51 PM", "4:40 PM"]);
+    // The times at the split say they are the meal's.
+    expect(within(row(/Tue, Oct 13/)).getByTitle("Start Meal")).not.toBeNull();
+    expect(within(next(/Tue, Oct 13/)).getByTitle("End Meal")).not.toBeNull();
+    expect(row(/Tue, Oct 13/).querySelector('td[data-punch="MEAL_START"]')).not.toBeNull();
+    // Read on the rows, so not repeated in a Meal break column.
+    expect(screen.queryByText("Meal break")).toBeNull();
+  });
+
+  it("keeps a meal start with no end in the Meal break column, and the shift on one row", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true, punches: mealDay.filter((p) => (p as { id: string }).id !== "m2") });
+    expect(timesIn(row(/Tue, Oct 13/))).toEqual(["8:00 AM", "4:40 PM"]);
     expect(screen.getByText("Meal break")).not.toBeNull();
-    // Two halves, so a narrow phone cell breaks between them.
     expect(within(row(/Tue, Oct 13/)).getByText("12:20 PM –")).not.toBeNull();
-    expect(within(row(/Tue, Oct 13/)).getByText("12:51 PM")).not.toBeNull();
+    expect(within(row(/Tue, Oct 13/)).getByText("no meal end")).not.toBeNull();
+  });
+
+  it("shows no Waive on a day with a meal punched, where nothing is deducted", () => {
+    at("2026-10-15T16:00:00Z");
+    const meal = { autoDeduct: true, meals: [{ workAtLeastHours: 6, deductMinutes: 30 }] };
+    // The same day with no meal punched is offered the waiver.
+    renderSup({ hr: true, mealConfig: meal, segments: [tuesdayWork] });
+    expect(within(row(/Tue, Oct 13/)).getByText("Waive")).not.toBeNull();
+    cleanup();
+    renderSup({ hr: true, punches: mealDay, mealConfig: meal, segments: [tuesdayWork] });
+    expect(screen.getByText("Meal break")).not.toBeNull();
+    expect(within(row(/Tue, Oct 13/)).queryByText("Waive")).toBeNull();
+  });
+
+  it("sends a meal start changed on its row to HR as that punch's change", async () => {
+    at("2026-10-15T16:00:00Z");
+    submitTimecardEdits.mockClear();
+    renderSup({ punches: mealDay });
+    const start = [...row(/Tue, Oct 13/).querySelectorAll("button")].find((b) => b.textContent === "12:20 PM")!;
+    expect(start.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(start);
+    const input = row(/Tue, Oct 13/).querySelector("input")!;
+    fireEvent.change(input, { target: { value: "12:25" } });
+    fireEvent.blur(input);
+    fireEvent.change(screen.getByLabelText("Reason for the changed or removed punches"), { target: { value: "Forgot to punch" } });
+    fireEvent.click(screen.getByText("Save changes"));
+    await vi.waitFor(() => expect(submitTimecardEdits).toHaveBeenCalledTimes(1));
+    expect(submitTimecardEdits).toHaveBeenCalledWith(expect.objectContaining({ items: [{ kind: "CHANGE_PUNCH", punchId: "m1", at: "2026-10-13T16:25:00.000Z" }] }));
   });
 
   it("has no Meal break column with no meal punches, no premiums and no automatic meal", () => {
@@ -413,6 +459,14 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
       employeeId: "e1", periodId: "p1", reason: "Added with Add time",
       items: [{ kind: "ADD_PAIR", day: "2026-10-15", at: "2026-10-15T12:00:00.000Z", endAt: "2026-10-15T20:30:00.000Z" }],
     });
+  });
+
+  it("starts Add time on the day last opened, not on today (ticket 84115)", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true });
+    fireEvent.click(row(/Tue, Oct 13/));
+    fireEvent.click(screen.getByRole("button", { name: "Add time" }));
+    expect((document.querySelector("form input[type=date]") as HTMLInputElement).value).toBe("2026-10-13");
   });
 
   it("sends a meal waiver, and can't waive a meal premium", async () => {
@@ -553,5 +607,42 @@ describe("someone who started partway through the period", () => {
     for (const day of [/Mon, Oct 12/, /Wed, Oct 14/, /Fri, Oct 16/]) expect(row(day).textContent).not.toContain("Absent");
     expect(row(/Mon, Oct 19/).textContent).toContain("Absent");
     vi.useRealTimers();
+  });
+});
+
+describe("buildPunchPairs (a day's rows)", () => {
+  const p = (id: string, punchType: string, hm: string) => ({ id, punchType, roundedTime: `2026-11-24T${hm}:00.000Z`, source: "WEB" }) as never;
+  const ids = (punches: never[]) => buildPunchPairs(punches).map((r) => [r.inPunch?.id ?? null, r.outPunch?.id ?? null]);
+
+  it("leaves a day with no meal punched as its clock pairs", () => {
+    expect(ids([p("i", "CLOCK_IN", "14:00"), p("o", "CLOCK_OUT", "22:00")])).toEqual([["i", "o"]]);
+  });
+
+  it("splits a shift at each meal in it", () => {
+    expect(ids([
+      p("i", "CLOCK_IN", "14:00"), p("s1", "MEAL_START", "17:00"), p("e1", "MEAL_END", "17:30"),
+      p("s2", "MEAL_START", "20:00"), p("e2", "MEAL_END", "20:30"), p("o", "CLOCK_OUT", "23:00"),
+    ])).toEqual([["i", "s1"], ["e1", "s2"], ["e2", "o"]]);
+  });
+
+  it("splits a shift still open, and leaves its clock out to be added", () => {
+    expect(ids([p("i", "CLOCK_IN", "14:00"), p("s", "MEAL_START", "17:00"), p("e", "MEAL_END", "17:30")]))
+      .toEqual([["i", "s"], ["e", null]]);
+  });
+
+  it("leaves a meal start with no end, and a meal outside any shift, off the rows", () => {
+    expect(ids([p("i", "CLOCK_IN", "14:00"), p("s", "MEAL_START", "17:00"), p("o", "CLOCK_OUT", "22:00")])).toEqual([["i", "o"]]);
+    expect(ids([
+      p("i", "CLOCK_IN", "14:00"), p("o", "CLOCK_OUT", "16:00"),
+      p("s", "MEAL_START", "16:10"), p("e", "MEAL_END", "16:40"),
+      p("i2", "CLOCK_IN", "17:00"), p("o2", "CLOCK_OUT", "20:00"),
+    ])).toEqual([["i", "o"], ["i2", "o2"]]);
+  });
+
+  it("splits each of two shifts at its own meal", () => {
+    expect(ids([
+      p("i", "CLOCK_IN", "12:00"), p("s", "MEAL_START", "13:00"), p("e", "MEAL_END", "13:30"), p("o", "CLOCK_OUT", "15:00"),
+      p("i2", "CLOCK_IN", "16:00"), p("s2", "MEAL_START", "18:00"), p("e2", "MEAL_END", "18:30"), p("o2", "CLOCK_OUT", "21:00"),
+    ])).toEqual([["i", "s"], ["e", "o"], ["i2", "s2"], ["e2", "o2"]]);
   });
 });

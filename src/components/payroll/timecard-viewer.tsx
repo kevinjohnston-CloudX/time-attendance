@@ -103,6 +103,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Users,
+  UtensilsCrossed,
 } from "lucide-react";
 import { RefusedScansNotice } from "@/components/payroll/refused-scans-notice";
 import { TimecardLockControl } from "@/components/payroll/timecard-lock-control";
@@ -340,12 +341,55 @@ interface TimecardViewerProps {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-interface PunchPair {
+export interface PunchPair {
   inPunch: TimecardPunch | null;
   outPunch: TimecardPunch | null;
 }
 
-function buildPunchPairs(punches: TimecardPunch[]): PunchPair[] {
+/**
+ * A day's rows: each clock in with its clock out, and a meal punched with
+ * Start meal and End meal splits its shift's row in two, clock in to meal
+ * start and meal end to clock out, as a meal clocked out and back in at the
+ * kiosk already reads (ticket 84115: California HR reads the meal from the
+ * rows). A meal start with no end after it, or one outside any shift, stays
+ * a punch of its own in the opened day and in the Meal break column.
+ */
+export function buildPunchPairs(punches: TimecardPunch[]): PunchPair[] {
+  const shifts = clockPairs(punches);
+  const meals = punches
+    .filter((p) => p.punchType === "MEAL_START" || p.punchType === "MEAL_END")
+    .sort(byRoundedTime);
+  const matched: [TimecardPunch, TimecardPunch][] = [];
+  for (let i = 0; i < meals.length; i++) {
+    if (meals[i].punchType === "MEAL_START" && meals[i + 1]?.punchType === "MEAL_END") {
+      matched.push([meals[i], meals[i + 1]]);
+      i++;
+    }
+  }
+  if (matched.length === 0) return shifts;
+  const at = (p: TimecardPunch) => new Date(p.roundedTime).getTime();
+  const used = new Set<number>();
+  const rows: PunchPair[] = [];
+  for (const shift of shifts) {
+    if (!shift.inPunch && !shift.outPunch) { rows.push(shift); continue; }
+    const from = shift.inPunch ? at(shift.inPunch) : -Infinity;
+    const to = shift.outPunch ? at(shift.outPunch) : Infinity;
+    let open = shift.inPunch;
+    matched.forEach(([start, end], k) => {
+      if (used.has(k) || at(start) < from || at(end) > to) return;
+      used.add(k);
+      rows.push({ inPunch: open, outPunch: start });
+      open = end;
+    });
+    rows.push({ inPunch: open, outPunch: shift.outPunch });
+  }
+  return rows;
+}
+
+const isMealPunch = (p: { punchType: string }) => p.punchType === "MEAL_START" || p.punchType === "MEAL_END";
+
+/** Each clock in with the clock out after it. */
+function clockPairs(punches: TimecardPunch[]): PunchPair[] {
   const clocks = punches
     .filter((p) => p.punchType === "CLOCK_IN" || p.punchType === "CLOCK_OUT")
     .sort(byRoundedTime);
@@ -1022,6 +1066,10 @@ export function TimecardViewer({
 
   // Expandable rows
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
+  // The day last opened on this timecard: Add time starts there, not on today.
+  // Opened on Eddie Marin's 11/23, it offered 12/04 and the time was refused
+  // as overlapping Friday's punches (ticket 84115).
+  const [lastOpenedDay, setLastOpenedDay] = useState<string | null>(null);
 
   // New entry row (always-visible blank row at table bottom)
   const [newEntryDate, setNewEntryDate] = useState(() => format(toSiteClock(new Date(), siteTz), "yyyy-MM-dd"));
@@ -1092,6 +1140,7 @@ export function TimecardViewer({
   // Reset state when employee changes
   useEffect(() => {
     setExpandedDays(new Set());
+    setLastOpenedDay(null);
     setEditingPunchId(null);
     setEditError(null);
     setWaiverError(null);
@@ -1211,7 +1260,11 @@ export function TimecardViewer({
       : p.submitted?.kind === "remove" ? "Removal waiting for approval"
       : p.submitted?.kind === "change" ? `Waiting for approval (was ${format(atSite(p.submitted.was!), "h:mm a")})`
       : p.submitted ? "Waiting for approval"
+      : isMealPunch(p) ? PUNCH_TYPE_LABEL[p.punchType as PunchTypeValue]
       : undefined;
+  /** A meal punch on a row (a shift split by its meal) reads as one, not as a clock in or out. */
+  const mealMark = (p: TimecardPunch) =>
+    isMealPunch(p) ? <UtensilsCrossed aria-label={PUNCH_TYPE_LABEL[p.punchType as PunchTypeValue]} className="ml-1 inline h-3 w-3 shrink-0 align-[-1px]" style={{ color: "var(--icon-tertiary)" }} /> : null;
 
   const canDeleteManual =
     !!canEdit &&
@@ -1396,13 +1449,16 @@ export function TimecardViewer({
    * halves ("12:20 PM –", "12:51 PM") so a narrow phone cell breaks between
    * them. The rows are built from clock ins and clock outs only, so these meals
    * were taken off the hours but showed only inside the opened day, and HR
-   * read them as never recorded (ticket 84115). A meal clocked out and back in
-   * already shows as two rows and is not repeated here.
+   * read them as never recorded (ticket 84115). A meal that splits its
+   * shift's row in two (buildPunchPairs) is read there and not repeated here,
+   * as a meal clocked out and back in is not: what is left is a meal start
+   * with no end, or one outside any shift.
    */
-  function mealBreaksOn(dayPunches: TimecardPunch[]): [string, string][] {
+  function mealBreaksOn(dayPunches: TimecardPunch[], pairs: PunchPair[] = buildPunchPairs(dayPunches)): [string, string][] {
     const clock = (p: TimecardPunch) => format(atSite(p.roundedTime), "h:mm a");
+    const onRows = new Set(pairs.flatMap((pr) => [pr.inPunch?.id, pr.outPunch?.id]));
     const meals = dayPunches
-      .filter((p) => p.punchType === "MEAL_START" || p.punchType === "MEAL_END")
+      .filter((p) => (p.punchType === "MEAL_START" || p.punchType === "MEAL_END") && !onRows.has(p.id))
       .sort((a, b) => parseISO(a.roundedTime).getTime() - parseISO(b.roundedTime).getTime());
     const out: [string, string][] = [];
     for (let i = 0; i < meals.length; i++) {
@@ -1432,6 +1488,7 @@ export function TimecardViewer({
       }
       return next;
     });
+    if (!expandedDays.has(dayKey)) setLastOpenedDay(dayKey);
   }
 
   function startEditing(punch: TimecardPunch) {
@@ -2172,8 +2229,9 @@ export function TimecardViewer({
   const hasMealPremiums =
     (timecard?.segments.some(s => s.segmentType === "MEAL_PREMIUM") ?? false) ||
     (timecard?.mealPremiumWaivers.length ?? 0) > 0;
-  // A meal punched with Start meal and End meal shows its times in the column.
-  const hasPunchedMeals = timecard?.punches.some((p) => p.punchType === "MEAL_START" || p.punchType === "MEAL_END") ?? false;
+  // A meal punched with Start meal and End meal that is not on the rows (one
+  // with no end, or outside any shift) shows its times in the column.
+  const hasPunchedMeals = (days ?? []).some((day) => mealBreaksOn(punchesForDay(day)).length > 0);
   const showMealColumn = effectiveAutoDeductMeal || hasMealPremiums || hasPunchedMeals;
 
   // Column count for colSpan on expanded rows
@@ -2920,8 +2978,10 @@ export function TimecardViewer({
                         size="sm"
                         leadingIcon={<Plus className="h-3.5 w-3.5" />}
                         onClick={() => {
-                          // Today, or the nearest day of this period to it.
-                          setNewEntryDate(todayKey < addTimeMin ? addTimeMin : todayKey > addTimeMax ? addTimeMax : todayKey);
+                          // The day last opened on this timecard, else today,
+                          // or the nearest day of this period to it.
+                          const start = lastOpenedDay && lastOpenedDay >= addTimeMin && lastOpenedDay <= addTimeMax ? lastOpenedDay : todayKey;
+                          setNewEntryDate(start < addTimeMin ? addTimeMin : start > addTimeMax ? addTimeMax : start);
                           setNewInTimeStr("");
                           setNewOutTimeStr("");
                           setNewInAmPm("AM");
@@ -3054,7 +3114,7 @@ export function TimecardViewer({
                       const { reg, ot, dt, total: dailyTotal } = dayHours(daySegments);
 
                       const pairs = buildPunchPairs(dayPunches);
-                      const dayMeals = mealBreaksOn(dayPunches);
+                      const dayMeals = mealBreaksOn(dayPunches, pairs);
                       const mealTimes = dayMeals.length > 0 ? (
                         <div className="flex flex-col" title="Meal punched with Start meal and End meal">
                           {dayMeals.map(([from, to], i) => (
@@ -3229,6 +3289,7 @@ export function TimecardViewer({
 
                             {/* In time */}
                             <td
+                              data-punch={firstIn?.punchType}
                               className="px-2 py-1"
                               style={{
                                 font: "var(--type-body1)",
@@ -3263,7 +3324,7 @@ export function TimecardViewer({
                                   disabled={!canChangePunch(firstIn)}
                                   className={canChangePunch(firstIn) ? gridCellButtonClass : "bg-transparent"} style={punchStyle(firstIn)} title={punchTitle(firstIn)}
                                 >
-                                  {pendingPunchEdits.has(firstIn.id) ? format(pendingPunchEdits.get(firstIn.id)!, "h:mm a") : format(atSite(firstIn.roundedTime), "h:mm a")}
+                                  {pendingPunchEdits.has(firstIn.id) ? format(pendingPunchEdits.get(firstIn.id)!, "h:mm a") : format(atSite(firstIn.roundedTime), "h:mm a")}{mealMark(firstIn)}
                                 </button>
                               ) : (() => {
                                 const pendingNewIn = pendingNewPunches.find((p) => p.dayKey === dayKey && p.pairIndex === 0 && p.punchType === "CLOCK_IN");
@@ -3302,6 +3363,7 @@ export function TimecardViewer({
 
                             {/* Out time */}
                             <td
+                              data-punch={lastOut?.punchType}
                               className="px-2 py-1"
                               style={{ font: "var(--type-body1)", fontVariantNumeric: "tabular-nums", color: "var(--text-secondary)" }}
                               onClick={(e) => e.stopPropagation()}
@@ -3332,7 +3394,7 @@ export function TimecardViewer({
                                   disabled={!canChangePunch(lastOut)}
                                   className={canChangePunch(lastOut) ? gridCellButtonClass : "bg-transparent"} style={punchStyle(lastOut)} title={punchTitle(lastOut)}
                                 >
-                                  {pendingPunchEdits.has(lastOut.id) ? format(pendingPunchEdits.get(lastOut.id)!, "h:mm a") : format(atSite(lastOut.roundedTime), "h:mm a")}
+                                  {pendingPunchEdits.has(lastOut.id) ? format(pendingPunchEdits.get(lastOut.id)!, "h:mm a") : format(atSite(lastOut.roundedTime), "h:mm a")}{mealMark(lastOut)}
                                 </button>
                               ) : (() => {
                                 const pendingNewOut = pendingNewPunches.find((p) => p.dayKey === dayKey && p.pairIndex === 0 && p.punchType === "CLOCK_OUT");
@@ -3510,10 +3572,11 @@ export function TimecardViewer({
                                     <span title="Waiting for approval">
                                       <Badge tone="info" size="sm">{waiverWaiting.waive ? "Waive: waiting" : "Unwaive: waiting"}</Badge>
                                     </span>
-                                  ) : mealTimes ? (
+                                  ) : dayPunches.some(isMealPunch) ? (
                                     // A punched meal: nothing is deducted automatically that day
-                                    // (applyAutoMealDeduction), so there is nothing to waive.
-                                    mealTimes
+                                    // (applyAutoMealDeduction), so there is nothing to waive. One
+                                    // that splits the rows is read there.
+                                    mealTimes ?? <span style={{ font: "var(--type-body2)", color: "var(--text-disabled)" }}>—</span>
                                   ) : hoursEnteredOnly || totalWorkForThreshold <= effectiveMealBreakAfterMinutes ? (
                                     <span style={{ font: "var(--type-body2)", color: "var(--text-disabled)" }}>—</span>
                                   ) : effectiveHasWaiver ? (
@@ -3800,7 +3863,9 @@ export function TimecardViewer({
 
                             {/* Delete manual pair — main row (first pair) */}
                             {canDeleteManual && (() => {
-                              const isManualPair = firstIn?.source === "MANUAL" && lastOut?.source === "MANUAL";
+                              // A row ending or starting at a meal is half a shift: removing it would leave the meal
+                              // without its clock in or out, so only a whole hand entered shift has the bin.
+                              const isManualPair = firstIn?.source === "MANUAL" && lastOut?.source === "MANUAL" && !isMealPunch(firstIn) && !isMealPunch(lastOut);
                               const punchIds = [firstIn?.id, lastOut?.id].filter(Boolean) as string[];
                               const inTime = firstIn ? format(atSite(firstIn.roundedTime), "h:mm a") : null;
                               const outTime = lastOut ? format(atSite(lastOut.roundedTime), "h:mm a") : null;
@@ -3857,6 +3922,7 @@ export function TimecardViewer({
                                 </td>
                                 {/* In cell */}
                                 <td
+                                  data-punch={pairIn?.punchType}
                                   className="px-2 py-1"
                                   style={{
                                     font: "var(--type-body1)",
@@ -3885,7 +3951,7 @@ export function TimecardViewer({
                                   ) : pairIn?.hoursOnly ? (
                                 hoursEntryCell
                               ) : pairIn ? (
-                                    <button type="button" onClick={() => startEditing(pairIn)} disabled={!canChangePunch(pairIn)} className={canChangePunch(pairIn) ? gridCellButtonClass : "bg-transparent"} style={punchStyle(pairIn)} title={punchTitle(pairIn)}>{pendingPunchEdits.has(pairIn.id) ? format(pendingPunchEdits.get(pairIn.id)!, "h:mm a") : format(atSite(pairIn.roundedTime), "h:mm a")}</button>
+                                    <button type="button" onClick={() => startEditing(pairIn)} disabled={!canChangePunch(pairIn)} className={canChangePunch(pairIn) ? gridCellButtonClass : "bg-transparent"} style={punchStyle(pairIn)} title={punchTitle(pairIn)}>{pendingPunchEdits.has(pairIn.id) ? format(pendingPunchEdits.get(pairIn.id)!, "h:mm a") : format(atSite(pairIn.roundedTime), "h:mm a")}{mealMark(pairIn)}</button>
                                   ) : (() => {
                                     const pendingNewPairIn = pendingNewPunches.find((p) => p.dayKey === dayKey && p.pairIndex === pairIdx && p.punchType === "CLOCK_IN");
                                     if (pendingNewPairIn) return (
@@ -3904,6 +3970,7 @@ export function TimecardViewer({
                                 </td>
                                 {/* Out cell */}
                                 <td
+                                  data-punch={pairOut?.punchType}
                                   className="px-2 py-1"
                                   style={{ font: "var(--type-body1)", fontVariantNumeric: "tabular-nums", color: "var(--text-secondary)" }}
                                   onClick={(e) => e.stopPropagation()}
@@ -3928,7 +3995,7 @@ export function TimecardViewer({
                                   ) : pairOut?.hoursOnly ? (
                                 hoursEntryCell
                               ) : pairOut ? (
-                                    <button type="button" onClick={() => startEditing(pairOut)} disabled={!canChangePunch(pairOut)} className={canChangePunch(pairOut) ? gridCellButtonClass : "bg-transparent"} style={punchStyle(pairOut)} title={punchTitle(pairOut)}>{pendingPunchEdits.has(pairOut.id) ? format(pendingPunchEdits.get(pairOut.id)!, "h:mm a") : format(atSite(pairOut.roundedTime), "h:mm a")}</button>
+                                    <button type="button" onClick={() => startEditing(pairOut)} disabled={!canChangePunch(pairOut)} className={canChangePunch(pairOut) ? gridCellButtonClass : "bg-transparent"} style={punchStyle(pairOut)} title={punchTitle(pairOut)}>{pendingPunchEdits.has(pairOut.id) ? format(pendingPunchEdits.get(pairOut.id)!, "h:mm a") : format(atSite(pairOut.roundedTime), "h:mm a")}{mealMark(pairOut)}</button>
                                   ) : (() => {
                                     const pendingNewPairOut = pendingNewPunches.find((p) => p.dayKey === dayKey && p.pairIndex === pairIdx && p.punchType === "CLOCK_OUT");
                                     if (pendingNewPairOut) return (
@@ -4044,7 +4111,7 @@ export function TimecardViewer({
                                 </td>
                                 {/* Delete manual pair — continuation row */}
                                 {canDeleteManual && (() => {
-                                  const isManualPair = pairIn?.source === "MANUAL" && pairOut?.source === "MANUAL";
+                                  const isManualPair = pairIn?.source === "MANUAL" && pairOut?.source === "MANUAL" && !isMealPunch(pairIn) && !isMealPunch(pairOut);
                                   const punchIds = [pairIn?.id, pairOut?.id].filter(Boolean) as string[];
                                   const inTime = pairIn ? format(atSite(pairIn.roundedTime), "h:mm a") : null;
                                   const outTime = pairOut ? format(atSite(pairOut.roundedTime), "h:mm a") : null;

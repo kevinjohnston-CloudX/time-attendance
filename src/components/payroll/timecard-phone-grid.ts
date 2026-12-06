@@ -85,6 +85,12 @@ export function phoneGridCss(table: string, columns: GridColumn[]): string {
       rules.push(`${cell}{grid-area:${col}}`);
       const label = LABEL[col];
       if (label) rules.push(`${cell}:not(:empty)::before{content:"${label}"}`);
+      // A shift split by a meal punched with Start meal and End meal: the
+      // times at the split are the meal's, not a clock out and in (84115).
+      if (col === "in" || col === "out") {
+        rules.push(`${cell}[data-punch="MEAL_START"]:not(:empty)::before{content:"Meal start"}`);
+        rules.push(`${cell}[data-punch="MEAL_END"]:not(:empty)::before{content:"Meal end"}`);
+      }
     });
   }
   // Only the rows laid out as blocks: a week label or an open form is one

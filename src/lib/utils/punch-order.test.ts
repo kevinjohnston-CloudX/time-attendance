@@ -43,9 +43,11 @@ describe("Punches at the same minute", () => {
   it("count two Add time entries that meet as entered: 3.03 and 0.69 hours, not 3.03 and 3.72", () => {
     const lines = computeSegments("t", [...asTheDatabaseGaveThem].sort(byRoundedTime) as never, TZ);
     expect(lines.filter((s) => s.segmentType === "WORK").map((s) => s.durationMinutes)).toEqual([182, 41]);
-    // In the database's order the second entry was counted again from 12:00 AM (6.75 hours).
+    // In the database's order the second entry was counted again from 12:00 AM
+    // (6.75 hours). A punch after the day's clock out no longer counts from
+    // midnight (ticket 84115), so that order now loses the second entry instead.
     const before = computeSegments("t", asTheDatabaseGaveThem as never, TZ);
-    expect(before.filter((s) => s.segmentType === "WORK").map((s) => s.durationMinutes)).toEqual([182, 223]);
+    expect(before.filter((s) => s.segmentType === "WORK").map((s) => s.durationMinutes)).toEqual([182]);
   });
 
   it("keep both entries apart as entered hours, whatever order they arrive in", () => {
