@@ -165,6 +165,8 @@ export function HolidayRuleEditor({ rule, payCodes }: { rule: HolidayRuleRow | n
   const [toAccrual, setToAccrual] = useState(rule?.postWorkingHoursToAccrual ?? false);
   const [excessOn, setExcessOn] = useState(rule?.postWorkingHoursExcessEnabled ?? false);
   const [nonCalc, setNonCalc] = useState(rule?.includeNonCalcAttendance ?? true);
+  // Off unless a rule already counts them (ticket 84159): holiday hours are not hours worked.
+  const [countOt, setCountOt] = useState(rule?.countTowardOt ?? false);
   const [birthday, setBirthday] = useState(rule?.birthdayIsHoliday ?? false);
   const [overridesOn, setOverridesOn] = useState(rule?.holidayOverridesEnabled ?? false);
   const [overrides, setOverrides] = useState<OverrideRow[] | null>(() =>
@@ -269,7 +271,6 @@ export function HolidayRuleEditor({ rule, payCodes }: { rule: HolidayRuleRow | n
       {/* Read by the calculation, with no control here: back as stored. */}
       <input type="hidden" name="payBucket" value={rule?.payBucket ?? "HOLIDAY"} />
       <input type="hidden" name="workingPremium" value={rule ? String(rule.workingPremium / 100) : "1"} />
-      <input type="hidden" name="countTowardOt" value={rule?.countTowardOt !== false ? "true" : "false"} />
 
       {/* ── General ── */}
       <Section id="general" title="General" hint="What the rule is called.">
@@ -313,6 +314,9 @@ export function HolidayRuleEditor({ rule, payCodes }: { rule: HolidayRuleRow | n
         </Row>
         <Row label="Pay code">
           <PayCodeSelect name="payCodeId" defaultValue={rule?.payCodeId} payCodes={payCodes} ariaLabel="Holiday pay code" />
+        </Row>
+        <Row label="Overtime" hint="Off means only hours actually worked count toward weekly overtime.">
+          <Tick name="countTowardOt" checked={countOt} onChange={setCountOt} label="Holiday hours count toward weekly overtime" />
         </Row>
       </Section>
 

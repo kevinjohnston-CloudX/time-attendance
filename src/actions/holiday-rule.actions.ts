@@ -106,7 +106,7 @@ const ruleSchema = z.object({
   postWorkingHoursExcessMin:      z.coerce.number().min(0).default(0),
   accrualCode:                    z.string().optional().nullable(),
   includeNonCalcAttendance:       boolField.default(true),
-  countTowardOt:                  boolField.default(true),
+  countTowardOt:                  boolField.default(false),
   prorateEnabled:                 boolField.default(false),
   prorateLookbackDays:            z.coerce.number().int().min(1).default(28),
   prorateIncludeCurrentWeek:      boolField.default(true),
