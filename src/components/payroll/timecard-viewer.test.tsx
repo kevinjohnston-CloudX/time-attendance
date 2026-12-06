@@ -461,6 +461,14 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
     });
   });
 
+  it("starts Add time on the day last opened, not on today (ticket 84115)", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true });
+    fireEvent.click(row(/Tue, Oct 13/));
+    fireEvent.click(screen.getByRole("button", { name: "Add time" }));
+    expect((document.querySelector("form input[type=date]") as HTMLInputElement).value).toBe("2026-10-13");
+  });
+
   it("sends a meal waiver, and can't waive a meal premium", async () => {
     at("2026-10-15T16:00:00Z");
     submitTimecardEdits.mockClear();

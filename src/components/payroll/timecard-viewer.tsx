@@ -1066,6 +1066,10 @@ export function TimecardViewer({
 
   // Expandable rows
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
+  // The day last opened on this timecard: Add time starts there, not on today.
+  // Opened on Eddie Marin's 11/23, it offered 12/04 and the time was refused
+  // as overlapping Friday's punches (ticket 84115).
+  const [lastOpenedDay, setLastOpenedDay] = useState<string | null>(null);
 
   // New entry row (always-visible blank row at table bottom)
   const [newEntryDate, setNewEntryDate] = useState(() => format(toSiteClock(new Date(), siteTz), "yyyy-MM-dd"));
@@ -1136,6 +1140,7 @@ export function TimecardViewer({
   // Reset state when employee changes
   useEffect(() => {
     setExpandedDays(new Set());
+    setLastOpenedDay(null);
     setEditingPunchId(null);
     setEditError(null);
     setWaiverError(null);
@@ -1483,6 +1488,7 @@ export function TimecardViewer({
       }
       return next;
     });
+    if (!expandedDays.has(dayKey)) setLastOpenedDay(dayKey);
   }
 
   function startEditing(punch: TimecardPunch) {
@@ -2972,8 +2978,10 @@ export function TimecardViewer({
                         size="sm"
                         leadingIcon={<Plus className="h-3.5 w-3.5" />}
                         onClick={() => {
-                          // Today, or the nearest day of this period to it.
-                          setNewEntryDate(todayKey < addTimeMin ? addTimeMin : todayKey > addTimeMax ? addTimeMax : todayKey);
+                          // The day last opened on this timecard, else today,
+                          // or the nearest day of this period to it.
+                          const start = lastOpenedDay && lastOpenedDay >= addTimeMin && lastOpenedDay <= addTimeMax ? lastOpenedDay : todayKey;
+                          setNewEntryDate(start < addTimeMin ? addTimeMin : start > addTimeMax ? addTimeMax : start);
                           setNewInTimeStr("");
                           setNewOutTimeStr("");
                           setNewInAmPm("AM");
