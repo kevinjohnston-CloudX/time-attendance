@@ -213,15 +213,26 @@ export function computeSegments(
   let openStart: Date | null = carryIn ? truncToMin(carryIn.openStart) : null;
   let openState: ActiveState | null = carryIn?.openState ?? null;
   let openPunch: Punch | null = null;
+  // The local day of the last punch that left the person clocked out.
+  let lastOutDay: string | null = null;
+  const localDay = (d: Date) => dateFormat("en-CA", { timeZone: timezone }).format(d);
 
   for (const punch of punches) {
     const punchMin = truncToMin(punch.roundedTime);
+
+    // A punch that expects an open shift after the person already clocked out
+    // the same day (a clock out moved to before that day's lunch punches, or a
+    // leftover clock out from an edit) credits nothing. Recovering from
+    // midnight here counted hours nobody worked: Eddie Marin, 11/23, 12:00 AM
+    // to 12:20 PM (ticket 84115). If the day ends open, it is still flagged
+    // as a missed punch.
+    const afterClockOutSameDay = !openState && punch.stateBefore !== "OUT" && lastOutDay === localDay(punchMin);
 
     // Orphan recovery: this punch expects to close an active segment (stateBefore !== OUT)
     // but nothing is open — the matching clock-in was in a previous pay period or is missing.
     // Use the start of the punch's local calendar day as the implicit open (floored to
     // periodStart so we never credit time before this period began).
-    if (!openState && punch.stateBefore !== "OUT") {
+    if (!openState && punch.stateBefore !== "OUT" && !afterClockOutSameDay) {
       const dayStartUtc = startOfDayInTz(punchMin, timezone);
       const floor = periodStart && periodStart > dayStartUtc ? truncToMin(periodStart) : dayStartUtc;
       openStart = floor;
@@ -261,6 +272,8 @@ export function computeSegments(
       openStart = punchMin;
       openState = punch.stateAfter as ActiveState;
       openPunch = punch;
+    } else {
+      lastOutDay = localDay(punchMin);
     }
   }
 
