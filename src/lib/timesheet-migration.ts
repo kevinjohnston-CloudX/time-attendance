@@ -66,7 +66,7 @@ export async function moveTimecardsToRuleSet(employeeId: string, ruleSet: RuleSe
 
   const recalculate = new Set<string>();
   for (const card of cards) {
-    const [punches, notes, reasons, mealWaivers, premiumWaivers, exceptions, timeOff] = await Promise.all([
+    const [punches, notes, reasons, mealWaivers, premiumWaivers, exceptions, timeOff, holidayRemovals] = await Promise.all([
       db.punch.findMany({ where: { timesheetId: card.id }, orderBy: { punchTime: "asc" } }),
       db.timesheetNote.findMany({ where: { timesheetId: card.id }, select: { id: true, noteDate: true } }),
       db.timesheetDayReason.findMany({ where: { timesheetId: card.id }, select: { segmentDate: true } }),
@@ -78,6 +78,8 @@ export async function moveTimecardsToRuleSet(employeeId: string, ruleSet: RuleSe
       // recalculation keeps them and never makes them from punches, so they
       // move with their day. Every other line is rebuilt by the recalculation.
       db.workSegment.findMany({ where: { timesheetId: card.id, segmentType: "LEAVE" }, select: { id: true, segmentDate: true } }),
+      // A holiday HR removed stays removed on the new timecard.
+      db.holidayRemoval.findMany({ where: { timesheetId: card.id }, select: { id: true, holidayDate: true } }),
     ]);
     if (punches.length === 0 && timeOff.length === 0) continue;
 
@@ -89,6 +91,7 @@ export async function moveTimecardsToRuleSet(employeeId: string, ruleSet: RuleSe
       ...mealWaivers.map((w) => w.segmentDate.toISOString().slice(0, 10)),
       ...premiumWaivers.map((w) => w.segmentDate.toISOString().slice(0, 10)),
       ...timeOff.map((s) => s.segmentDate.toISOString().slice(0, 10)),
+      ...holidayRemovals.map((r) => r.holidayDate.toISOString().slice(0, 10)),
     ]);
     const target = new Map<string, string>();
     let movable = true;
@@ -160,6 +163,12 @@ export async function moveTimecardsToRuleSet(employeeId: string, ruleSet: RuleSe
         const taken = await tx.mealPremiumWaiver.findUnique({ where: { timesheetId_segmentStart: { timesheetId: dest, segmentStart: w.segmentStart } } });
         if (taken) await tx.mealPremiumWaiver.delete({ where: { id: w.id } });
         else await tx.mealPremiumWaiver.update({ where: { id: w.id }, data: { timesheetId: dest } });
+      }
+      for (const r of holidayRemovals) {
+        const dest = to(r.holidayDate.toISOString().slice(0, 10));
+        const taken = await tx.holidayRemoval.findUnique({ where: { timesheetId_holidayDate: { timesheetId: dest, holidayDate: r.holidayDate } } });
+        if (taken) await tx.holidayRemoval.delete({ where: { id: r.id } });
+        else await tx.holidayRemoval.update({ where: { id: r.id }, data: { timesheetId: dest } });
       }
       // Exceptions follow their day; the recalculation resolves the ones that no longer apply.
       for (const x of exceptions) {

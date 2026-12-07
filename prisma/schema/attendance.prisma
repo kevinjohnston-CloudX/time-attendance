@@ -45,6 +45,7 @@ model Timesheet {
   overtimeBuckets OvertimeBucket[]
   mealWaivers          MealWaiver[]
   mealPremiumWaivers   MealPremiumWaiver[]
+  holidayRemovals      HolidayRemoval[]
   notes                TimesheetNote[]
   dayReasons      TimesheetDayReason[]
   editRequests    TimecardEditRequest[]
@@ -446,6 +447,24 @@ model MealPremiumWaiver {
 
   @@unique([timesheetId, segmentStart])
   @@map("meal_premium_waivers")
+}
+
+/// A holiday HR took off one person's timecard (ticket 84982): the holiday
+/// calculation skips this day for this timecard, so a recalculation never
+/// puts the hours back. Restoring the holiday deletes the row.
+model HolidayRemoval {
+  id            String   @id @default(cuid())
+  timesheetId   String
+  holidayDate   DateTime @db.Date
+  reason        String
+  removedById   String
+  removedByName String
+  createdAt     DateTime @default(now())
+
+  timesheet Timesheet @relation(fields: [timesheetId], references: [id], onDelete: Cascade)
+
+  @@unique([timesheetId, holidayDate])
+  @@map("holiday_removals")
 }
 
 model Exception {

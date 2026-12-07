@@ -342,6 +342,7 @@ export default async function TimecardsPage({
         })),
         mealWaivers: timecard.mealWaivers,
         mealPremiumWaivers: timecard.mealPremiumWaivers,
+        holidayRemovals: timecard.holidayRemovals,
         notes: timecard.notes,
         dayReasons: timecard.dayReasons.map((dr) => ({
           segmentDate: dr.segmentDate.toISOString().slice(0, 10),
@@ -391,6 +392,7 @@ export default async function TimecardsPage({
         canLockTimecards={canRunPayroll}
         // HR's and payroll's: a Manager edits their people's timecards but leaves premiums alone.
         waivesMealPremiums={canEditAll}
+        removesHolidays={canEditAll}
         customStart={sp.customStart ?? null}
         customEnd={sp.customEnd ?? null}
         payCodes={payCodes.map((pc) => ({

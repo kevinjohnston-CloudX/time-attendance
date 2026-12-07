@@ -224,6 +224,88 @@ export const toggleMealWaiver = withRBAC(
   }
 );
 
+// ─── Remove or restore a holiday on one timecard ──────────────────────────────
+
+const holidayRemovalSchema = z.object({
+  timesheetId: z.string().cuid(),
+  holidayDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be yyyy-MM-dd"),
+  remove: z.boolean(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/**
+ * Takes a holiday off one person's timecard, or puts it back (ticket 84982:
+ * Vanessa was paid Thanksgiving after leaving early the day before, and HR
+ * could only fix it in the payroll file, so the timecard and payroll no
+ * longer matched). The removal is saved, so the holiday calculation skips the
+ * day from then on. HR and payroll only, as waiving a meal premium is: a
+ * Manager does not change what a holiday pays.
+ */
+export const setHolidayRemoved = withRBAC(
+  TIMECARD_EDITORS_COMPANY,
+  async (ctx, input: unknown): Promise<{ success: boolean }> => {
+    const { employeeId: actorId, tenantId } = ctx;
+    const { timesheetId, holidayDate, remove, reason } = holidayRemovalSchema.parse(input);
+    const sheet = await timesheetInScope(ctx, timesheetId, TIMECARD_EDITORS_COMPANY);
+    if (sheet.employeeId === ctx.employeeId) throw new Error("You can't approve or change your own timecard. Ask another admin to do it.");
+    assertEditable(sheet.status);
+
+    const dateObj = new Date(holidayDate + "T00:00:00.000Z");
+    const key = { timesheetId_holidayDate: { timesheetId, holidayDate: dateObj } };
+    const existing = await db.holidayRemoval.findUnique({ where: key });
+    const by = await actorName(actorId);
+    const day = dayLabel(holidayDate);
+
+    if (remove) {
+      if (existing) return { success: true };
+      if (!reason) throw new Error("Enter the reason the holiday is removed.");
+      const paid = await db.workSegment.aggregate({
+        where: { timesheetId, segmentDate: dateObj, segmentType: "HOLIDAY" },
+        _sum: { durationMinutes: true },
+      });
+      const minutes = paid._sum.durationMinutes ?? 0;
+      if (minutes <= 0) throw new Error("This day has no holiday hours to remove. Reload the timecard and check the day again.");
+      const hours = (minutes / 60).toFixed(2);
+      await db.$transaction(async (tx) => {
+        await tx.holidayRemoval.create({
+          data: { timesheetId, holidayDate: dateObj, reason, removedById: actorId, removedByName: by },
+        });
+        await tx.timesheetNote.create({ data: waiverNote(timesheetId, dateObj, `Holiday removed (${hours} hours): ${reason}`, actorId, by) });
+        await writeAuditLog({
+          tenantId,
+          actorId,
+          action: "HOLIDAY_REMOVED",
+          entityType: "TIMESHEET",
+          entityId: timesheetId,
+          changes: { fields: [{ field: "Date", before: day, after: day }, { field: "Holiday", before: `${hours} hours`, after: "Removed" }], holidayDate, reason },
+        });
+      });
+    } else {
+      if (!existing) return { success: true };
+      await db.$transaction(async (tx) => {
+        await tx.holidayRemoval.delete({ where: { id: existing.id } });
+        await tx.timesheetNote.create({ data: waiverNote(timesheetId, dateObj, "Holiday restored", actorId, by) });
+        await writeAuditLog({
+          tenantId,
+          actorId,
+          action: "HOLIDAY_RESTORED",
+          entityType: "TIMESHEET",
+          entityId: timesheetId,
+          changes: { fields: [{ field: "Date", before: day, after: day }, { field: "Holiday", before: "Removed", after: "Restored" }], holidayDate },
+        });
+      });
+    }
+
+    const timesheet = await db.timesheet.findUniqueOrThrow({
+      where: { id: timesheetId },
+      include: { employee: { include: { ruleSet: true } } },
+    });
+    await rebuildSegments(timesheetId, timesheet.employee.ruleSet);
+    revalidatePath("/payroll/timecards");
+    return { success: true };
+  }
+);
+
 // ─── toggleMealPremiumWaiver ──────────────────────────────────────────────────
 
 const mealPremiumWaiverSchema = z.object({

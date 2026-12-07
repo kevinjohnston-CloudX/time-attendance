@@ -64,6 +64,8 @@ const NAMED: Record<string, string> = {
   MEAL_WAIVER_REMOVED: "Meal waiver removed",
   MEAL_PREMIUM_WAIVER_ADDED: "Meal premium waiver added",
   MEAL_PREMIUM_WAIVER_REMOVED: "Meal premium waiver removed",
+  HOLIDAY_REMOVED: "Holiday removed",
+  HOLIDAY_RESTORED: "Holiday restored",
   SCHEDULE_DAY_ADDED: "Schedule day added",
   PAYROLL_LEAVE_ADDED: "Leave added by payroll",
   PAYROLL_LEAVE_REMOVED: "Leave removed by payroll",

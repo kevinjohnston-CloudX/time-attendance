@@ -74,6 +74,7 @@ import { correctPunch, deletePunch } from "@/actions/punch.actions";
 import {
   toggleMealWaiver,
   toggleMealPremiumWaiver,
+  setHolidayRemoved,
   authorizeTimecardOt,
   recalculateSegmentsAdmin,
 } from "@/actions/timesheet.actions";
@@ -277,6 +278,8 @@ type TimecardDetail = {
   segments: TimecardSegment[];
   mealWaivers: { id: string; segmentDate: string; reason: string | null }[];
   mealPremiumWaivers: { id: string; segmentDate: string; segmentStart: string }[];
+  /** Holidays HR took off this timecard (ticket 84982). */
+  holidayRemovals?: { holidayDate: string; reason: string; removedByName: string; removedAt: string }[];
   notes: TimesheetNoteItem[];
   dayReasons: { segmentDate: string; reasonCodeId: string; reasonCode: { id: string; code: string; label: string; color?: string | null } }[];
 };
@@ -326,6 +329,8 @@ interface TimecardViewerProps {
   canLockTimecards?: boolean;
   /** Waive a CA meal premium: HR and payroll (company-wide editors), not a Manager (11/16). */
   waivesMealPremiums?: boolean;
+  /** Remove or restore a holiday on the timecard: HR and payroll, as above (ticket 84982). */
+  removesHolidays?: boolean;
   /** The line under the page title, after the pay frequency: the headcount. */
   subtitle?: string;
   /** Page actions drawn at the end of the title row, after the pay period. */
@@ -885,6 +890,7 @@ export function TimecardViewer({
   editRequests = [],
   canLockTimecards = false,
   waivesMealPremiums = true,
+  removesHolidays = false,
   subtitle,
   headerActions,
   siteTimezone,
@@ -964,6 +970,9 @@ export function TimecardViewer({
   const [pendingPunchEdits, setPendingPunchEdits] = useState<Map<string, Date>>(new Map());
   const [pendingNewPunches, setPendingNewPunches] = useState<Array<{ dayKey: string; pairIndex: number; punchType: "CLOCK_IN" | "CLOCK_OUT"; punchDate: Date }>>([]);
   const [pendingWaiverToggles, setPendingWaiverToggles] = useState<Set<string>>(new Set());
+  // Holiday days to remove or restore on Save ("yyyy-MM-dd"); each toggles
+  // the day's saved state (ticket 84982).
+  const [pendingHolidayToggles, setPendingHolidayToggles] = useState<Set<string>>(new Set());
   // Map<segmentStart (ISO), segmentDate (yyyy-MM-dd)>
   const [pendingPremiumWaiverToggles, setPendingPremiumWaiverToggles] = useState<Map<string, string>>(new Map());
   // Punches a supervisor removes, sent to HR with the rest on Save.
@@ -1154,6 +1163,7 @@ export function TimecardViewer({
     setPendingPunchEdits(new Map());
     setPendingNewPunches([]);
     setPendingWaiverToggles(new Set());
+    setPendingHolidayToggles(new Set());
     setPendingDeletions([]);
     setEditingHours(null);
     setHoursError(null);
@@ -1854,6 +1864,53 @@ export function TimecardViewer({
     });
   }
 
+  function handleToggleHoliday(day: string) {
+    setPendingHolidayToggles((prev) => {
+      const n = new Set(prev);
+      if (n.has(day)) n.delete(day); else n.add(day);
+      return n;
+    });
+  }
+
+  /**
+   * A holiday's Remove control. The button names what a click does (Remove,
+   * or Restore on a removed holiday); a change not saved yet shows as
+   * Removed* or Restored*, and a click takes it back. HR and payroll only;
+   * anyone else sees Removed, or nothing.
+   */
+  function holidayToggle(day: string) {
+    const saved = holidayRemovedOn(day);
+    const toggled = pendingHolidayToggles.has(day);
+    if (!(removesHolidays && canEdit && timecard)) {
+      return saved ? <Badge tone="error" size="sm">Removed</Badge> : null;
+    }
+    const look = toggled
+      ? saved
+        ? { text: "Restored*", title: "Not saved yet. Click to keep the holiday removed", bg: "var(--surface-success)", fg: "var(--text-success)", line: "var(--stroke-success)" }
+        : { text: "Removed*", title: "Not saved yet. Click to keep the holiday", bg: "var(--surface-error)", fg: "var(--text-error)", line: "var(--stroke-error)" }
+      : saved
+        ? { text: "Restore", title: "Put the holiday back on this timecard", bg: "var(--fill-hover)", fg: "var(--text-secondary)", line: "transparent" }
+        : { text: "Remove", title: "Take this holiday off this timecard", bg: "var(--fill-hover)", fg: "var(--text-secondary)", line: "transparent" };
+    return (
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); handleToggleHoliday(day); }}
+        title={look.title}
+        className="inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2 transition-colors"
+        style={{
+          font: "var(--type-body2)",
+          fontWeight: toggled ? "var(--weight-medium)" : "var(--weight-regular)",
+          background: look.bg,
+          color: look.fg,
+          border: `1px solid ${look.line}`,
+          cursor: "pointer",
+        }}
+      >
+        {look.text}
+      </button>
+    );
+  }
+
   function handleTogglePremiumWaiver(segmentStart: string, segmentDate: string) {
     setPendingPremiumWaiverToggles((prev) => {
       const n = new Map(prev);
@@ -1907,11 +1964,16 @@ export function TimecardViewer({
     pendingPremiumWaiverToggles.size +
     pendingDeletions.length +
     pendingHoursEntries.length +
-    pendingRemovals.size;
+    pendingRemovals.size +
+    pendingHolidayToggles.size;
   const hasPendingChanges = pendingChangeCount > 0;
+  // Whether a day's holiday is removed, as saved.
+  const holidayRemovedOn = (day: string) => !!timecard?.holidayRemovals?.some((r) => r.holidayDate === day);
+  // Holidays being removed (not restored) on Save: each needs a reason.
+  const removingHolidays = [...pendingHolidayToggles].some((day) => !holidayRemovedOn(day));
   // A supervisor's changes all go to HR with a reason; HR's need one for a
-  // changed or removed punch.
-  const needsReason = canSend ? hasPendingChanges : pendingPunchEdits.size > 0 || pendingDeletions.length > 0;
+  // changed or removed punch, or a removed holiday.
+  const needsReason = canSend ? hasPendingChanges : pendingPunchEdits.size > 0 || pendingDeletions.length > 0 || removingHolidays;
   const reasonMissing = needsReason && !changeReason.trim();
 
   function handleDiscardChanges() {
@@ -1920,6 +1982,7 @@ export function TimecardViewer({
     setPendingPunchEdits(new Map());
     setPendingNewPunches([]);
     setPendingWaiverToggles(new Set());
+    setPendingHolidayToggles(new Set());
     setPendingPremiumWaiverToggles(new Map());
     setPendingDeletions([]);
     setPendingHoursEntries([]);
@@ -2021,6 +2084,7 @@ export function TimecardViewer({
         setPendingRemovals(new Set());
         setPendingNewPunches([]);
         setPendingWaiverToggles(new Set());
+        setPendingHolidayToggles(new Set());
         setPendingHoursEntries([]);
       }
     }
@@ -2038,7 +2102,7 @@ export function TimecardViewer({
   function handleSaveChanges() {
     setActionError(null);
     if (reasonMissing) {
-      setActionError(canSend ? "Give a reason for these changes, then save. Your manager or HR reads it." : "Give a reason for the changed or removed punches, then save.");
+      setActionError(canSend ? "Give a reason for these changes, then save. Your manager or HR reads it." : removingHolidays ? "Give a reason for removing the holiday, then save." : "Give a reason for the changed or removed punches, then save.");
       return;
     }
     const reason = changeReason.trim();
@@ -2117,6 +2181,13 @@ export function TimecardViewer({
             saved: () => setPendingWaiverToggles((t) => { const n = new Set(t); n.delete(segmentDate); return n; }),
           });
         }
+        for (const holidayDate of pendingHolidayToggles) {
+          const remove = !holidayRemovedOn(holidayDate);
+          ops.push({
+            run: setHolidayRemoved({ timesheetId, holidayDate, remove, ...(remove ? { reason } : {}) }),
+            saved: () => setPendingHolidayToggles((t) => { const n = new Set(t); n.delete(holidayDate); return n; }),
+          });
+        }
         for (const [segmentStart, segmentDate] of pendingPremiumWaiverToggles) {
           ops.push({ run: toggleMealPremiumWaiver({ timesheetId, segmentDate, segmentStart }), saved: dropKey(setPendingPremiumWaiverToggles, segmentStart) });
         }
@@ -2164,6 +2235,7 @@ export function TimecardViewer({
         setPendingPunchEdits(new Map());
         setPendingNewPunches([]);
         setPendingWaiverToggles(new Set());
+        setPendingHolidayToggles(new Set());
         setPendingPremiumWaiverToggles(new Map());
         setPendingDeletions([]);
         setPendingHoursEntries([]);
@@ -3177,6 +3249,7 @@ export function TimecardViewer({
                         leaveSegments.length === 0 &&
                         daySegments.length === 0 &&
                         !isSalaryVirtualDay &&
+                        !holidayRemovedOn(dayStr) &&
                         !beforeStart &&
                         !afterEnd;
 
@@ -3718,12 +3791,19 @@ export function TimecardViewer({
                                       : null;
                                   }
 
-                                  // Holiday day: show the HOLIDAY segment's pay code read-only.
-                                  // The credit is engine-managed; admin cannot change it here.
+                                  // Holiday day: the holiday's pay code, read only (the rule
+                                  // pays it), with its Remove control for HR and payroll.
                                   if (!workSeg) {
                                     const holidaySeg = daySegments.find((s) => s.segmentType === "HOLIDAY" && s.durationMinutes > 0);
-                                    if (holidaySeg?.payCode) {
-                                      return <span style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>{payCodeName(holidaySeg.payCode)}</span>;
+                                    if (holidaySeg) {
+                                      return (
+                                        <span className="flex min-w-0 items-center gap-2">
+                                          <span className="min-w-0 truncate" style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>
+                                            {holidaySeg.payCode ? payCodeName(holidaySeg.payCode) : "Holiday"}
+                                          </span>
+                                          {holidayToggle(dayStr)}
+                                        </span>
+                                      );
                                     }
                                   }
 
@@ -4216,6 +4296,61 @@ export function TimecardViewer({
                             </tr>
                           ))}
 
+                          {/* The holiday line: on a day whose row already stands for
+                              other hours (worked on the holiday, or salaried), and on a
+                              day whose holiday was removed, so the day says what
+                              happened and the holiday can be put back (ticket 84982). */}
+                          {(() => {
+                            const holidaySeg = daySegments.find((s) => s.segmentType === "HOLIDAY" && s.durationMinutes > 0);
+                            const otherHours = daySegments.some((s) => (s.segmentType === "WORK" || s.segmentType === "LEAVE") && s.durationMinutes > 0);
+                            const removal = timecard?.holidayRemovals?.find((r) => r.holidayDate === dayKey);
+                            if (!removal && !(holidaySeg && otherHours)) return null;
+                            const dim = { font: "var(--type-body1)", color: "var(--text-disabled)" } as const;
+                            const hours = holidaySeg ? minutesToHoursDecimal(holidaySeg.durationMinutes) : null;
+                            return (
+                              <tr
+                                data-row="holiday"
+                                key={`${dayKey}-holiday`}
+                                style={{ borderBottom: "1px solid var(--stroke-divider)", background: "var(--surface-secondary)" }}
+                              >
+                                <td className="w-7 pl-2 pr-0 py-1.5" />
+                                <td className="px-3 py-1 text-left">
+                                  <span className="flex items-center gap-2 whitespace-nowrap">
+                                    <Badge tone="purple" size="sm">Holiday</Badge>
+                                    {holidayToggle(dayKey)}
+                                  </span>
+                                </td>
+                                <td className="px-2 py-1" style={dim}>—</td>
+                                <td className="px-2 py-1" style={dim}>—</td>
+                                <td className="tabular px-3 py-1.5 text-right" style={hours ? { font: "var(--type-body1)", fontWeight: "var(--weight-medium)", color: "var(--text-primary)" } : dim}>{hours ?? "—"}</td>
+                                <td className="px-3 py-1.5 text-right" style={dim}>—</td>
+                                <td className="px-3 py-1.5 text-right" style={dim}>—</td>
+                                <td className="tabular py-1.5 pl-3 pr-8 text-right" style={hours ? { font: "var(--type-body1)", fontWeight: "var(--weight-bold)", color: "var(--text-primary)" } : dim}>{hours ?? "—"}</td>
+                                {showMealColumn && <td />}
+                                {payCodes.length > 0 && (
+                                  <td className="px-2 py-1">
+                                    {removal ? (
+                                      <span
+                                        className="block min-w-0 truncate"
+                                        style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}
+                                        title={`Reason: ${removal.reason}`}
+                                      >
+                                        Removed by {removal.removedByName}, {format(parseISO(removal.removedAt), "MMM d")}
+                                      </span>
+                                    ) : holidaySeg?.payCode ? (
+                                      <span style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>{payCodeName(holidaySeg.payCode)}</span>
+                                    ) : (
+                                      <span style={{ font: "var(--type-body2)", color: "var(--text-disabled)" }}>—</span>
+                                    )}
+                                  </td>
+                                )}
+                                {reasonCodes.length > 0 && <td className="px-2 py-1.5" />}
+                                <td className="w-7 px-1 py-1.5" />
+                                {canDeleteManual && <td className="w-8 px-1" />}
+                              </tr>
+                            );
+                          })()}
+
                           {/* Meal premium lines: one per premium, always shown (not only
                               when the day is open), since each is extra pay somebody may
                               need to waive. The waiver sits in the Meal column. */}
@@ -4644,6 +4779,8 @@ export function TimecardViewer({
                     <span style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>
                       {canSend
                         ? "These go to a manager or HR for approval with the reason you give. Nothing changes until they're approved."
+                        : needsReason && removingHolidays && pendingPunchEdits.size === 0 && pendingDeletions.length === 0
+                        ? "A removed holiday needs a reason. It is kept in the timecard notes for that day."
                         : needsReason
                         ? "A changed or removed punch needs a reason. It is kept with the punch history."
                         : "Save them to update this timecard, or discard them to put it back as it was."}
@@ -4653,8 +4790,8 @@ export function TimecardViewer({
                     <span className="w-full min-w-0 sm:w-72">
                       <Input
                         size="sm"
-                        aria-label="Reason for the changed or removed punches"
-                        placeholder="Reason, for example: forgot to clock out"
+                        aria-label={removingHolidays ? "Reason for the changes" : "Reason for the changed or removed punches"}
+                        placeholder={removingHolidays ? "Reason, for example: left early" : "Reason, for example: forgot to clock out"}
                         maxLength={500}
                         required
                         value={changeReason}
