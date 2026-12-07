@@ -13,6 +13,7 @@ import { shiftMeal as shiftMealOf } from "@/lib/shift-meal";
 import { personTimeZone } from "@/lib/utils/person-time-zone";
 import { dateFormat } from "@/lib/utils/date-format";
 import { byPunchTime, byRoundedTime } from "@/lib/utils/punch-order";
+import { onLeaveAt } from "@/lib/on-leave-since";
 
 type MealPremiumRowCfg = {
   applyFromMinutes: number;    // window start relative to shift start (minutes)
@@ -1126,6 +1127,8 @@ async function rebuildSegmentsInTransaction(
           hireDate: true,
           adjustedHireDate: true,
           dateOfBirth: true,
+          onLeave: true,
+          onLeaveSince: true,
           timeZone: true,
           siteId: true,
           site: { select: { timezone: true } },
@@ -1572,6 +1575,8 @@ async function rebuildSegmentsInTransaction(
         hireDate:        timesheet.employee.hireDate,
         adjustedHireDate: timesheet.employee.adjustedHireDate,
         dateOfBirth:     timesheet.employee.dateOfBirth,
+        onLeave:         timesheet.employee.onLeave,
+        onLeaveSince:    timesheet.employee.onLeaveSince,
       },
       ruleSet.weekStartDay,
       salaryAutoPaidDays,
@@ -2076,6 +2081,8 @@ export async function syncHolidayCredits(
     hireDate: Date;
     adjustedHireDate: Date | null;
     dateOfBirth: Date | null;
+    onLeave: boolean;
+    onLeaveSince: Date | null;
   },
   weekStartDay: number,
   // Days given salary hours automatically: hours nobody clocked, so not work
@@ -2133,14 +2140,20 @@ export async function syncHolidayCredits(
   if (holidayBypassAfter.size === 0) return paidDays;
   const holidayDates = new Set(holidayBypassAfter.keys());
 
+  // Hours under an unpaid code (FMLA, Unpaid Time Off) are time off, not a day
+  // worked: FMLA hours added for 11/25 and 11/27 paid Jorge Gonzales Suarez
+  // Thanksgiving while he was out (12/07).
+  const offCodes = await timeOffCodes(tenantId);
+
   // Paid WORK segments — include payBucket to separate REG from OT for prorate
   const workSegs = await db.workSegment.findMany({
     where: { timesheetId, segmentType: "WORK", isPaid: true },
-    select: { segmentDate: true, durationMinutes: true, payBucket: true },
+    select: { segmentDate: true, durationMinutes: true, payBucket: true, payCodeId: true },
   });
   const workedMinsByDay = new Map<string, number>(); // REG + OT + DT
   const regMinsByDay    = new Map<string, number>(); // REG only (for prorateExcludeOt)
   for (const seg of workSegs) {
+    if (seg.payCodeId && offCodes.has(seg.payCodeId)) continue;
     const ds = format(seg.segmentDate, "yyyy-MM-dd");
     workedMinsByDay.set(ds, (workedMinsByDay.get(ds) ?? 0) + seg.durationMinutes);
     if (seg.payBucket === "REG") {
@@ -2153,7 +2166,9 @@ export async function syncHolidayCredits(
   if (rule.minPeriodMinutes > 0 && totalWorkedMins < rule.minPeriodMinutes) return paidDays;
 
   // Days with any activity (for requireDayBefore/After checks)
-  const punchedDays  = new Set(punches.map((p) => localDateOf(p.roundedTime)));
+  const punchedDays  = new Set(
+    punches.filter((p) => !(p.payCodeId && offCodes.has(p.payCodeId))).map((p) => localDateOf(p.roundedTime)),
+  );
   const activityDays = new Set([...punchedDays, ...workedMinsByDay.keys()]);
 
   // Shift duration for SCHEDULED_HOURS credit (fallback to rule's creditMinutes if no shift)
@@ -2193,6 +2208,7 @@ export async function syncHolidayCredits(
       .flatMap((ds) => [adjacentWorkDay(ds, -1), adjacentWorkDay(ds, 1)])
       .filter((day) => day && (day < periodStartStr || day > periodEndStr) && day < todayStr),
     localDateOf,
+    offCodes,
   );
   for (const day of minsOutsidePeriod.keys()) activityDays.add(day);
 
@@ -2335,6 +2351,9 @@ export async function syncHolidayCredits(
     // not waited for or checked.
     const salaryDay = salaryAutoPaidDays.has(ds);
     if (!salaryDay && ds >= todayStr) continue;
+
+    // No holiday for someone on leave that day (HR, 12/07).
+    if (onLeaveAt(employee, ds)) continue;
 
     const workedMinsOnHoliday = salaryDay ? 0 : (workedMinsByDay.get(ds) ?? 0);
 
@@ -2525,6 +2544,18 @@ export async function syncHolidayCredits(
 }
 
 /**
+ * The codes whose hours are time off rather than work: not paid (FMLA), or
+ * paid under Unpaid. Hours under them don't make a day worked for a holiday.
+ */
+async function timeOffCodes(tenantId: string): Promise<Set<string>> {
+  const codes = await db.payCode.findMany({
+    where: { tenantId, OR: [{ isPaid: false }, { payBucket: "UNPAID" }] },
+    select: { id: true },
+  });
+  return new Set(codes.map((c) => c.id));
+}
+
+/**
  * Minutes worked on each of these days ("yyyy-MM-dd", the site's calendar) on
  * the person's other timecards, for a holiday whose day before or after falls
  * in another pay period. A day with a clock punch counts even before its hours
@@ -2535,6 +2566,7 @@ async function workOutsidePeriod(
   timesheetId: string,
   days: string[],
   localDateOf: (d: Date) => string,
+  offCodes: ReadonlySet<string>,
 ): Promise<Map<string, number>> {
   const wanted = new Set(days);
   const mins = new Map<string, number>();
@@ -2552,7 +2584,7 @@ async function workOutsidePeriod(
         isPaid: true,
         segmentDate: { in: sorted.map((day) => new Date(day + "T00:00:00.000Z")) },
       },
-      select: { segmentDate: true, durationMinutes: true },
+      select: { segmentDate: true, durationMinutes: true, payCodeId: true },
     }),
     db.punch.findMany({
       where: {
@@ -2562,14 +2594,17 @@ async function workOutsidePeriod(
         timesheetId: { not: timesheetId },
         roundedTime: { gte: from, lt: to },
       },
-      select: { roundedTime: true },
+      select: { roundedTime: true, payCodeId: true },
     }),
   ]);
+  const off = (code: string | null | undefined) => !!code && offCodes.has(code);
   for (const s of segments) {
+    if (off(s.payCodeId)) continue;
     const day = s.segmentDate.toISOString().slice(0, 10);
     mins.set(day, (mins.get(day) ?? 0) + s.durationMinutes);
   }
   for (const p of punches) {
+    if (off(p.payCodeId)) continue;
     const day = localDateOf(p.roundedTime);
     if (wanted.has(day) && !mins.has(day)) mins.set(day, 0);
   }

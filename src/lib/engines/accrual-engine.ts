@@ -6,6 +6,7 @@ import { parseUtcDate } from "@/lib/utils/date";
 import { hoursToSeconds } from "@/lib/leave-time";
 import { withoutVisitors } from "@/lib/utils/client-badge";
 import { replaceNovaTimeImports } from "@/lib/engines/novatime-import-leave";
+import { onLeaveAt } from "@/lib/on-leave-since";
 
 /**
  * Whole months of service on a day, counted from the calendar day of the
@@ -52,18 +53,11 @@ function utcDayOf(d: Date): Date {
 }
 
 /**
- * Whether someone earns nothing from a posting because they are on leave
- * (12/02): HR's rule is no leave accrues while on leave. On leave as of the
- * posting's day (yyyy-MM-dd): their leave took effect on or before it
- * (Employee.onLeaveSince), or they were put on leave before the date was kept
- * and have none. The balance reset and carry over still happen; only the
- * posting is skipped, and postings start again once they are back.
+ * Someone on leave earns nothing from a posting (12/02): HR's rule is no leave
+ * accrues while on leave. The balance reset and carry over still happen; only
+ * the posting is skipped, and postings start again once they are back.
  */
-export function onLeaveAt(e: { onLeave: boolean; onLeaveSince: Date | null }, postingDay: string): boolean {
-  if (!e.onLeave) return false;
-  if (!e.onLeaveSince) return true;
-  return e.onLeaveSince.toISOString().slice(0, 10) <= postingDay;
-}
+export { onLeaveAt };
 
 export function endsWait(basis: Date, months: number, postingDay: Date, freq: AccrualPostingFreq): boolean {
   const end = waitEnds(basis, months);
