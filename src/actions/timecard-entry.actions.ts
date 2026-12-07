@@ -29,6 +29,7 @@ import { clockAt, dayAt, hoursLabel, noteTimecardChange } from "@/lib/timecards/
 import { dateFormat } from "@/lib/utils/date-format";
 import { byPunchTime } from "@/lib/utils/punch-order";
 import { assertNoNewLunchOutsideShift } from "@/lib/utils/lunch-order";
+import { overlapMessage, sameTimeMessage, TYPED_TWICE } from "@/lib/timecards/punch-conflict";
 import { assertTimecardLeaveCovered } from "@/lib/services/leave.service";
 
 /** A pay code by its name, for a change note. */
@@ -171,12 +172,11 @@ export const addManualPunchPair = withRBAC(
         correctedById: null,
         roundedTime: { gte: roundedIn, lte: roundedOut },
       },
+      orderBy: { roundedTime: "asc" },
+      select: { punchType: true, roundedTime: true },
     });
-    if (conflicting) {
-      throw new Error(
-        "The entered time overlaps with existing punches on this timesheet."
-      );
-    }
+    // Named, with what to do (ticket 84115): the refusal is unchanged.
+    if (conflicting) throw new Error(overlapMessage(conflicting, tz));
 
     // If the user didn't pick a pay code, check for an existing absent-day marker
     // (created via the Code dropdown on a day with no punches). Inherit its pay code
@@ -314,12 +314,13 @@ async function saveManualPunches(
 
     // Reject if another approved punch, or another one saved with it,
     // already lands at the exact same rounded time
-    const conflicting = rows.some((r) => r.roundedTime.getTime() === roundedTime.getTime()) || await db.punch.findFirst({
+    if (rows.some((r) => r.roundedTime.getTime() === roundedTime.getTime())) throw new Error(TYPED_TWICE);
+    const conflicting = await db.punch.findFirst({
       where: { timesheetId, isApproved: true, correctedById: null, roundedTime },
+      select: { punchType: true, roundedTime: true },
     });
-    if (conflicting) {
-      throw new Error("A punch already exists at this time.");
-    }
+    // Named, with what to do (ticket 84115): the refusal is unchanged.
+    if (conflicting) throw new Error(sameTimeMessage(conflicting, personTimeZone(ts.employee, "UTC")));
 
     // For CLOCK_IN punches, inherit pay code from an absent-day marker if one exists,
     // falling back to the rule set's default pay code.
