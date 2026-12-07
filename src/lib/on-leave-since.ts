@@ -10,8 +10,8 @@
  *       HR gives one.</li>
  * </ul>
  *
- * <p>Undefined: no change. Days as yyyy-MM-dd. Leave accruals stop from it
- * (accrual-engine onLeaveAt).
+ * <p>Undefined: no change. Days as yyyy-MM-dd. Leave accruals and holiday
+ * hours stop from it (onLeaveAt).
  */
 export function nextOnLeaveSince(p: {
   /** As the save leaves them. */
@@ -36,4 +36,16 @@ export function nextOnLeaveSince(p: {
     next = p.today;
   }
   return next !== undefined && next === p.currentDay ? undefined : next;
+}
+
+/**
+ * Whether someone is on leave on a day (yyyy-MM-dd): their leave took effect
+ * on or before it (Employee.onLeaveSince), or they were put on leave before
+ * the date was kept and have none. No leave accrues (12/02) and no holiday is
+ * paid (12/07) on such a day.
+ */
+export function onLeaveAt(e: { onLeave: boolean; onLeaveSince: Date | null }, day: string): boolean {
+  if (!e.onLeave) return false;
+  if (!e.onLeaveSince) return true;
+  return e.onLeaveSince.toISOString().slice(0, 10) <= day;
 }
