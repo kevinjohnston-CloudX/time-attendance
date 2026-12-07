@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
-const { fn, addManualPunches, ensureTimesheet, submitTimecardEdits, withdrawTimecardEdit, decideTimesheetEdits } = vi.hoisted(() => ({
+const { fn, addManualPunches, ensureTimesheet, submitTimecardEdits, withdrawTimecardEdit, decideTimesheetEdits, setHolidayRemoved } = vi.hoisted(() => ({
   fn: () => vi.fn(async () => ({ success: true, data: {} })),
+  setHolidayRemoved: vi.fn(async () => ({ success: true, data: { success: true } })),
   addManualPunches: vi.fn(async () => ({ success: true, data: undefined })),
   ensureTimesheet: vi.fn(async () => ({ success: true, data: { timesheetId: "t1" } })),
   submitTimecardEdits: vi.fn(async () => ({ success: true, data: { requestId: "r9", timesheetId: "t1" } })),
@@ -12,7 +13,7 @@ const { fn, addManualPunches, ensureTimesheet, submitTimecardEdits, withdrawTime
 }));
 vi.mock("@/actions/timecard-edit.actions", () => ({ submitTimecardEdits, withdrawTimecardEdit, decideTimesheetEdits, reviseTimecardEdit: vi.fn(async () => ({ success: true, data: undefined })) }));
 vi.mock("@/actions/punch.actions", () => ({ correctPunch: fn(), deletePunch: fn() }));
-vi.mock("@/actions/timesheet.actions", () => ({ toggleMealWaiver: fn(), toggleMealPremiumWaiver: fn(), authorizeTimecardOt: fn(), recalculateSegmentsAdmin: fn() }));
+vi.mock("@/actions/timesheet.actions", () => ({ toggleMealWaiver: fn(), toggleMealPremiumWaiver: fn(), setHolidayRemoved, authorizeTimecardOt: fn(), recalculateSegmentsAdmin: fn() }));
 vi.mock("@/actions/timecard-entry.actions", () => ({ removePayrollLeaveEntry: fn(), getLeaveTypesForTimecard: vi.fn(async () => ({ success: true, data: [] })), saveTimesheetNote: fn(), addManualPunchPair: fn(), addManualPunches, deleteManualPunchPair: fn(), addManualHoursEntry: fn() }));
 vi.mock("@/actions/pay-code.actions", () => ({ setSegmentPayCode: fn(), setSegmentPayBucket: fn(), setAbsentDayPayBucket: fn(), setAbsentDayPayCode: fn() }));
 vi.mock("@/actions/reason-code.actions", () => ({ setDayReasonCode: fn() }));
@@ -226,7 +227,7 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
   const tuesdayWork = { id: "w2", segmentType: "WORK", startTime: "2026-10-13T12:00:00.000Z", endTime: "2026-10-13T20:30:00.000Z", durationMinutes: 510, segmentDate: "2026-10-13T00:00:00.000Z", payBucket: "REGULAR", payBucketOverride: null, isPaid: true, payCode: null };
   const waiting = (items: object[], status = "PENDING") => [{ id: "r1", status, submittedBy: "Flavio Morales", createdAt: "2026-10-15T14:00:00.000Z", reason: "Forgot to punch", decisionNote: null, items }];
   const item = (id: string, extra: object) => ({ id, status: "PENDING", error: null, punchId: null, punchType: null, at: null, endAt: null, minutes: null, waive: null, ...extra });
-  function renderSup(o: { mealConfig?: object; segments?: object[]; punches?: object[]; editRequests?: object[]; off?: boolean; hr?: boolean; premiums?: boolean; timecard?: null; period?: string } = {}) {
+  function renderSup(o: { mealConfig?: object; segments?: object[]; punches?: object[]; editRequests?: object[]; off?: boolean; hr?: boolean; premiums?: boolean; holidays?: boolean; holidayRemovals?: object[]; timecard?: null; period?: string } = {}) {
     render(
       <TimecardViewer
         payPeriods={[{ id: "p1", startDate: "2026-10-11T00:00:00.000Z", endDate: "2026-10-25T00:00:00.000Z", status: o.period ?? "OPEN" }]}
@@ -251,6 +252,7 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
             punch("o2", "CLOCK_OUT", "2026-10-13T20:30:00.000Z"),
           ]) as never,
           segments: (o.segments ?? []) as never, mealWaivers: [], mealPremiumWaivers: [], notes: [], dayReasons: [],
+          holidayRemovals: (o.holidayRemovals ?? []) as never,
         }}
         payFrequency="BIWEEKLY"
         payCodes={[{ id: "pc0", code: 0, label: "Regular hours" }]}
@@ -264,6 +266,7 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
         sendsForApproval={!o.hr && !o.off}
         supervisorEditsOff={!o.hr && !!o.off}
         waivesMealPremiums={o.premiums ?? true}
+        removesHolidays={o.holidays ?? !!o.hr}
         editRequests={(o.editRequests ?? []) as never}
         siteTimezone="America/New_York"
       />,
@@ -494,6 +497,47 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
     renderSup({ hr: true, premiums: false, segments: [tuesdayWork, premium] });
     expect(screen.getAllByText(/Meal premium/).length).toBeGreaterThan(0);
     expect(screen.queryAllByRole("button", { name: /^Waive/ }).length).toBe(0);
+  });
+
+  // Ticket 84982: Vanessa was paid a holiday she did not qualify for, and HR
+  // could only take it out of the payroll file.
+  const wednesdayHoliday = { ...tuesdayWork, id: "hol", segmentType: "HOLIDAY", startTime: "2026-10-14T04:00:00.000Z", endTime: "2026-10-14T12:00:00.000Z", durationMinutes: 480, segmentDate: "2026-10-14T00:00:00.000Z", payCode: { id: "pcHol", code: 30, label: "Holiday" } };
+
+  it("offers Remove on a holiday to HR and payroll, not to a Manager", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true, segments: [tuesdayWork, wednesdayHoliday] });
+    expect(within(row(/Wed, Oct 14/)).getByRole("button", { name: "Remove" })).not.toBeNull();
+    cleanup();
+    renderSup({ hr: true, holidays: false, segments: [tuesdayWork, wednesdayHoliday] });
+    expect(row(/Wed, Oct 14/).textContent).toMatch(/Holiday/);
+    expect(screen.queryAllByRole("button", { name: /^Remove/ }).length).toBe(0);
+  });
+
+  it("removes a holiday on Save, with the reason typed", async () => {
+    at("2026-10-15T16:00:00Z");
+    setHolidayRemoved.mockClear();
+    renderSup({ hr: true, segments: [tuesdayWork, wednesdayHoliday] });
+    fireEvent.click(within(row(/Wed, Oct 14/)).getByRole("button", { name: "Remove" }));
+    expect(within(row(/Wed, Oct 14/)).getByRole("button", { name: "Removed*" })).not.toBeNull();
+    fireEvent.click(screen.getByText("Save changes"));
+    expect(setHolidayRemoved).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Reason for the changes"), { target: { value: "Did not work the day before" } });
+    fireEvent.click(screen.getByText("Save changes"));
+    await vi.waitFor(() => expect(setHolidayRemoved).toHaveBeenCalledWith({ timesheetId: "t1", holidayDate: "2026-10-14", remove: true, reason: "Did not work the day before" }));
+  });
+
+  it("shows a removed holiday on its day, not as an absence, and puts it back on Save", async () => {
+    at("2026-10-15T16:00:00Z");
+    setHolidayRemoved.mockClear();
+    renderSup({ hr: true, segments: [tuesdayWork], holidayRemovals: [{ holidayDate: "2026-10-14", reason: "Did not work the day before", removedByName: "Paulett Laje", removedAt: "2026-10-15T14:00:00.000Z" }] });
+    const line = document.querySelector("tr[data-row=\"holiday\"]")!;
+    expect(line.textContent).toMatch(/Removed by Paulett Laje, Oct 15/);
+    expect(row(/Wed, Oct 14/).textContent).not.toMatch(/Absent/);
+    fireEvent.click(within(line as HTMLElement).getByRole("button", { name: "Restore" }));
+    expect(within(line as HTMLElement).getByRole("button", { name: "Restored*" })).not.toBeNull();
+    // Putting a holiday back needs no reason.
+    fireEvent.click(screen.getByText("Save changes"));
+    await vi.waitFor(() => expect(setHolidayRemoved).toHaveBeenCalledWith({ timesheetId: "t1", holidayDate: "2026-10-14", remove: false }));
   });
 
   it("shows hours entered with Add time without clock times, and no meal to waive", () => {

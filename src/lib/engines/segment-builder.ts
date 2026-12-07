@@ -2342,9 +2342,17 @@ export async function syncHolidayCredits(
   // Accumulate worked-on-holiday minutes for postWorkingHoursToAccrual (keyed by holiday ds)
   const accrualMins: { ds: string; mins: number }[] = [];
 
+  // Holidays HR took off this timecard (ticket 84982): never credited again
+  // until restored, so a recalculation cannot put the hours back.
+  const removedDays = new Set(
+    (await db.holidayRemoval.findMany({ where: { timesheetId }, select: { holidayDate: true } }))
+      .map((r) => r.holidayDate.toISOString().slice(0, 10)),
+  );
+
   for (const ds of holidayDates) {
     // Both days inclusive: a holiday on the period's last day was left out.
     if (ds < periodStartStr || ds > periodEndStr) continue;
+    if (removedDays.has(ds)) continue;
     // A day given salary hours automatically is paid as the holiday from the
     // start, as the rest of the period is paid ahead. The days around it would
     // only change the code its hours carry, regular or holiday, so they are

@@ -12,12 +12,14 @@ const state = vi.hoisted(() => ({
   // Codes whose hours are time off (not paid, or Unpaid).
   offCodes: [] as string[],
   created: [] as { segmentDate: Date; durationMinutes: number; segmentType: string }[],
+  removed: [] as { holidayDate: Date }[],
 }));
 
 vi.mock("@/lib/db", () => ({
   db: {
     holidayRuleHoliday: { count: async () => 1 },
     holiday: { findMany: async () => state.holidays },
+    holidayRemoval: { findMany: async () => state.removed },
     workSegment: {
       // The holiday's own timecard, or (by employee) the person's other ones.
       findMany: async (args: { where: { timesheet?: unknown; segmentDate?: { in: Date[] } } }) =>
@@ -68,7 +70,7 @@ function credit(first: string, last: string, rule = US_RULE, autoPaid = new Set<
 }
 
 beforeEach(() => {
-  state.holidays = []; state.own = []; state.other = []; state.otherPunches = []; state.created = []; state.offCodes = [];
+  state.holidays = []; state.own = []; state.other = []; state.otherPunches = []; state.created = []; state.offCodes = []; state.removed = [];
 });
 afterEach(() => vi.useRealTimers());
 
@@ -257,6 +259,30 @@ describe("holiday hours", () => {
 
       expect((await credit("2026-11-22", "2026-12-05", US_RULE, new Set(["2026-11-26"]), onLeave)).size).toBe(0);
     });
+  });
+});
+
+describe("a holiday HR removed (ticket 84982)", () => {
+  it("is not credited again when the timecard is recalculated (Vanessa, Thanksgiving)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T11:00:00Z"));
+    state.holidays = [holiday("2026-11-26")];
+    state.own = [work("2026-11-25", 364), work("2026-11-27", 457)];
+    state.removed = [{ holidayDate: day("2026-11-26") }];
+
+    expect((await credit("2026-11-22", "2026-12-05")).size).toBe(0);
+    expect(state.created).toEqual([]);
+  });
+
+  it("still credits the period's other holidays", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-05T15:00:00Z"));
+    state.holidays = [holiday("2026-12-25"), holiday("2027-01-01")];
+    state.own = [work("2026-12-24"), work("2026-12-28"), work("2026-12-31")];
+    state.other = [work("2027-01-04")];
+    state.removed = [{ holidayDate: day("2026-12-25") }];
+
+    expect([...(await credit("2026-12-20", "2027-01-02"))]).toEqual(["2027-01-01"]);
   });
 });
 

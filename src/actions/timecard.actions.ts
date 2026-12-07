@@ -218,6 +218,7 @@ export const getTimecardByEmployeeAndPeriod = withRBAC(
         },
         mealWaivers: true,
         mealPremiumWaivers: true,
+        holidayRemovals: { select: { holidayDate: true, reason: true, removedByName: true, createdAt: true } },
         notes: { orderBy: { createdAt: "desc" } },
         dayReasons: {
           include: { reasonCode: { select: { id: true, code: true, label: true, color: true } } },
@@ -247,6 +248,12 @@ export const getTimecardByEmployeeAndPeriod = withRBAC(
         id: w.id,
         segmentDate: w.segmentDate.toISOString().slice(0, 10),
         segmentStart: w.segmentStart.toISOString(),
+      })),
+      holidayRemovals: ts.holidayRemovals.map((r) => ({
+        holidayDate: r.holidayDate.toISOString().slice(0, 10),
+        reason: r.reason,
+        removedByName: r.removedByName,
+        removedAt: r.createdAt.toISOString(),
       })),
       notes: ts.notes.map((n) => ({
         id: n.id,
@@ -413,6 +420,7 @@ export const getTimecardDetail = withRBAC(
         },
         mealWaivers: true,
         mealPremiumWaivers: true,
+        holidayRemovals: { select: { holidayDate: true, reason: true, removedByName: true, createdAt: true } },
         notes: {
           orderBy: { createdAt: "desc" },
         },
@@ -442,6 +450,12 @@ export const getTimecardDetail = withRBAC(
         id: w.id,
         segmentDate: w.segmentDate.toISOString().slice(0, 10),
         segmentStart: w.segmentStart.toISOString(),
+      })),
+      holidayRemovals: ts.holidayRemovals.map((r) => ({
+        holidayDate: r.holidayDate.toISOString().slice(0, 10),
+        reason: r.reason,
+        removedByName: r.removedByName,
+        removedAt: r.createdAt.toISOString(),
       })),
       notes: ts.notes.map((n) => ({
         id: n.id,
