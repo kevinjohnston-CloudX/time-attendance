@@ -68,8 +68,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         (r): r is string => typeof r === "string" && r.includes("@")
       );
       if (!recipients.length) throw new Error("This schedule has no one to send to.");
-      // Checked again at send time: someone may have left the company since.
-      const outside = new Set(await recipientsOutsideCompany(schedule.report.tenantId, recipients));
+      // Checked again at send time: someone may have left the company since,
+      // or the report may no longer be held to one agency (ticket 85067).
+      const outside = new Set(await recipientsOutsideCompany(schedule.report.tenantId, recipients, schedule.report));
       const sendTo = recipients.filter((r) => !outside.has(r.trim().toLowerCase()));
       if (!sendTo.length) throw new Error("No one on this schedule is in the company any more, so nothing was sent.");
 

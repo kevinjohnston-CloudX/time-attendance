@@ -562,12 +562,20 @@ export const checkEmailConfigured = withRBAC(
 
 // ─── Schedules ──────────────────────────────────────────────────────────────
 
-/** Refuses a schedule that would email someone outside the company (security audit 2026-11, M8). */
-async function assertRecipientsInCompany(tenantId: string, recipients: string[]) {
-  const outside = await recipientsOutsideCompany(tenantId, recipients);
+/**
+ * Refuses a schedule that would email someone outside the company (security
+ * audit 2026-11, M8), except the report emails of the one agency an hours
+ * report is filtered to (ticket 85067).
+ */
+async function assertRecipientsInCompany(
+  tenantId: string,
+  recipients: string[],
+  report: { dataSource: string; config: unknown },
+) {
+  const outside = await recipientsOutsideCompany(tenantId, recipients, report);
   if (outside.length) {
     throw new Error(
-      `${outside.join(", ")} ${outside.length === 1 ? "isn't" : "aren't"} anyone in this company. Scheduled reports go only to people's own emails in CloudTime or to addresses at the company's email domain.`,
+      `${outside.join(", ")} ${outside.length === 1 ? "isn't" : "aren't"} anyone in this company. Scheduled reports go only to people's own emails in CloudTime, to addresses at the company's email domain, or to the report emails of the one agency the report is filtered to.`,
     );
   }
 }
@@ -580,12 +588,13 @@ export const createSchedule = withRBAC(
 
     // Only someone who may change the report may schedule it.
     const session = await getSessionUserId();
-    await db.reportDefinition.findFirstOrThrow({
+    const report = await db.reportDefinition.findFirstOrThrow({
       where: { id: parsed.reportId, ...editableWhere(tenantId, session) },
+      select: { dataSource: true, config: true },
     });
 
     // Calculate first nextRunAt, in the schedule's own time zone
-    await assertRecipientsInCompany(tenantId, parsed.recipients);
+    await assertRecipientsInCompany(tenantId, parsed.recipients, report);
     const nextRunAt = nextSend(parsed.cronExpr, parsed.timezone);
 
     const schedule = await db.reportSchedule.create({
@@ -611,11 +620,12 @@ export const updateSchedule = withRBAC(
 
     // Verify schedule's report belongs to tenant
     const session = await getSessionUserId();
-    await db.reportSchedule.findFirstOrThrow({
+    const { report } = await db.reportSchedule.findFirstOrThrow({
       where: { id: input.id, report: editableWhere(tenantId, session) },
+      select: { report: { select: { dataSource: true, config: true } } },
     });
 
-    await assertRecipientsInCompany(tenantId, parsed.recipients);
+    await assertRecipientsInCompany(tenantId, parsed.recipients, report);
     const nextRunAt = nextSend(parsed.cronExpr, parsed.timezone);
 
     return db.reportSchedule.update({

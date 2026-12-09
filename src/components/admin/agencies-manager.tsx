@@ -44,6 +44,8 @@ interface Agency {
   defaultMarkupPct?: number | null;
   maxWorkHours: number | string;
   inactiveOn: string | Date | null;
+  /** Where an hours report filtered to this agency alone may be emailed. */
+  reportEmails?: string[];
   _count?: { employees: number };
 }
 
@@ -96,7 +98,14 @@ export function AgenciesManager({ agencies }: { agencies: Agency[] }) {
       defaultMarkupPct: String(form.get("defaultMarkupPct") ?? "").trim() === "" ? null : Number(form.get("defaultMarkupPct")),
       maxWorkHours: num("maxWorkHours"),
       inactiveOn: String(form.get("inactiveOn") ?? "") || null,
+      reportEmails: String(form.get("reportEmails") ?? "")
+        .split(/[\s,;]+/)
+        .map((e) => e.trim())
+        .filter(Boolean),
     };
+    // Name the address that is wrong, rather than a bare "not an email".
+    const bad = fields.reportEmails.find((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+    if (bad) return setError(`"${bad}" isn't an email address.`);
     setError(null);
     startTransition(async () => {
       const result = editing === "new" ? await createAgency(fields) : await updateAgency({ ...fields, id: (editing as Row).id });
@@ -248,6 +257,14 @@ function AgencyDialog({
         type="date"
         defaultValue={a?.inactiveOn ? format(parseUtcDate(a.inactiveOn), "yyyy-MM-dd") : ""}
         hint="Leave empty while people are still placed through it. From this day it is no longer offered for new hires."
+      />
+      <Input
+        label="Report emails"
+        name="reportEmails"
+        maxLength={2000}
+        defaultValue={(a?.reportEmails ?? []).join(", ")}
+        placeholder="payroll@agency.com"
+        hint="A scheduled hours report filtered to this agency alone can be emailed here. Separate addresses with commas."
       />
     </SetupDialog>
   );

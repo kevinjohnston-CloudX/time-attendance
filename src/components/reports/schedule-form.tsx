@@ -602,7 +602,7 @@ export function ScheduleForm({
         </WindowBlock>
         <WindowBlock label="Recipients">
           <div className="flex flex-col gap-2">
-            <WindowNote>Emails of people in CloudTime, or any address at your company&apos;s email domain.</WindowNote>
+            <WindowNote>Emails of people in CloudTime, any address at your company&apos;s email domain, or the agency&apos;s report emails when this report is filtered to one agency.</WindowNote>
             <div className="flex items-end gap-2">
               <div className="min-w-0 flex-1">
                 <Input

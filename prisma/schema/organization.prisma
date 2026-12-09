@@ -529,6 +529,10 @@ model Agency {
   defaultMarkupPct Decimal? @db.Decimal(7, 3)
   inactiveOn  DateTime?                 // null = still active
   maxWorkHours Decimal @default(0) @db.Decimal(8, 2)
+  /// Where this agency's own reports may be emailed (ticket 85067): a
+  /// scheduled hours report filtered to this agency alone may go here, the one
+  /// way a report leaves the company (lib/reports/recipients.ts). Lowercase.
+  reportEmails String[] @default([])
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
