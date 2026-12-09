@@ -628,10 +628,13 @@ export const STANDARD_REPORTS: StandardReport[] = [
     folder: "Payroll",
     name: "Agency hours with pay and charge rates",
     novaTimeName: "Detail Report.LC",
-    description: "Last week's days for an agency's people: clock in and out, hours, pay and charge rates, and what each day costs, with each person's totals. Pick the agency and the site.",
+    description: "Last week's days for an agency's people: every punch in and out, lunch included, hours, pay and charge rates, and what each day costs, with each person's totals. Pick the agency and the site.",
     source: "DAILY_HOURS",
+    // Every in and out, as NovaTime's report showed them: a day with a lunch
+    // reads "6:00 AM – 11:30 AM, 12:00 PM – 2:27 PM" rather than only the
+    // first clock in and the last clock out (Jennifer, ticket 85067).
     columns: [
-      "date", "site", "agency", "department", "payRate", "chargeRate", "clockIn", "clockOut",
+      "date", "site", "agency", "department", "payRate", "chargeRate", "punchPairs",
       "regMinutes", "regCharge", "otMinutes", "otCharge", "totalMinutes", "chargeCost",
     ],
     // Left empty for the person to pick; an empty filter is skipped until then.

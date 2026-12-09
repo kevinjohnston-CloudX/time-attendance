@@ -48,10 +48,18 @@ export async function generatePdf(
   // its number columns only as wide as their figures, leaving the names room.
   const wide = result.columns.length > 12;
   const size = wide ? 6 : 7;
-  const widths = result.columns.map((c) => (wide && c.type === "number" ? "auto" : "*"));
+  // A day's punches print one in and out pair per line, in a column wide
+  // enough for "12:03 PM – 12:31 PM" at this size: a shared width broke a
+  // pair across lines in the agency report (ticket 85067).
+  const isPairs = (col: { id: string }) => col.id === "punchPairs";
+  const widths = result.columns.map((c) => (isPairs(c) ? size * 12 : wide && c.type === "number" ? "auto" : "*"));
   const align = (col: { type: string }) => (col.type === "number" ? "right" : "left") as "right" | "left";
+  const cellOf = (col: (typeof result.columns)[number], value: unknown) => {
+    const text = displayText(value, col);
+    return isPairs(col) ? text.split(", ").join("\n") : text;
+  };
   const dataRow = (row: Record<string, unknown>): TableCell[] =>
-    result.columns.map((col) => ({ text: displayText(row[col.id], col), fontSize: size, alignment: align(col) }));
+    result.columns.map((col) => ({ text: cellOf(col, row[col.id]), fontSize: size, alignment: align(col) }));
   // A count (the Headcount line under a grid of days) is printed as it is, not as hours.
   const totalRow = (label: string, sums: Record<string, number>, fill: string, asCount = false): TableCell[] =>
     result.columns.map((col, i) => ({

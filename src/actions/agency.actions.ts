@@ -32,6 +32,12 @@ const agencySchema = z.object({
   defaultMarkupPct: z.number().min(0, "A markup can't be below 0%").max(1000).nullable().optional(),
   inactiveOn:   z.string().nullable().optional(),
   maxWorkHours: z.number().min(0).default(0),
+  /** Where an hours report filtered to this agency alone may be emailed (ticket 85067). */
+  reportEmails: z
+    .array(z.string().trim().toLowerCase().email("That isn't an email address"))
+    .max(20, "Up to 20 report emails")
+    .transform((list) => [...new Set(list)])
+    .optional(),
 });
 
 export const createAgency = withRBAC(
@@ -50,6 +56,7 @@ export const createAgency = withRBAC(
         defaultMarkupPct: data.defaultMarkupPct ?? null,
         inactiveOn:   data.inactiveOn ? new Date(data.inactiveOn) : null,
         maxWorkHours: data.maxWorkHours,
+        reportEmails: data.reportEmails ?? [],
       },
     });
     revalidatePath("/admin/site-settings");
@@ -73,6 +80,7 @@ export const updateAgency = withRBAC(
         ...(data.defaultMarkupPct !== undefined && { defaultMarkupPct: data.defaultMarkupPct }),
         inactiveOn:   data.inactiveOn ? new Date(data.inactiveOn) : null,
         maxWorkHours: data.maxWorkHours,
+        ...(data.reportEmails !== undefined && { reportEmails: data.reportEmails }),
       },
     });
     revalidatePath("/admin/site-settings");
