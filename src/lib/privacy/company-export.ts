@@ -90,6 +90,7 @@ export const EXPORT_TABLES: ExportTable[] = [
   { file: "exceptions", table: "exceptions", group: "Time", where: TIMESHEET },
   { file: "meal_waivers", table: "meal_waivers", group: "Time", where: TIMESHEET },
   { file: "meal_premium_waivers", table: "meal_premium_waivers", group: "Time", where: TIMESHEET },
+  { file: "holiday_removals", table: "holiday_removals", group: "Time", where: TIMESHEET },
   { file: "timesheet_notes", table: "timesheet_notes", group: "Time", where: TIMESHEET },
   { file: "timesheet_day_reasons", table: "timesheet_day_reasons", group: "Time", where: TIMESHEET, paged: false },
   { file: "gate_refusals", table: "gate_refusals", group: "Time", where: OWN },
