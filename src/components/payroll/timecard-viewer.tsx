@@ -1911,6 +1911,81 @@ export function TimecardViewer({
     );
   }
 
+  /**
+   * The Pay code cell of a day paid as a holiday with no other hours (12/09).
+   * It shows the holiday's code, as the summary pays it: a code picked on the
+   * day before only made a 0 hour line, and the row read Unpaid time off over
+   * a paid holiday (Gaudy Olivero Javier, Thanksgiving). For HR and payroll
+   * the dropdown picks what goes in the holiday's place, and saving takes the
+   * holiday off, with the reason typed; Remove does the same with no code.
+   */
+  function holidayCodeCell(
+    day: string,
+    holiday: { durationMinutes: number; payCode?: { id: string; code: number; label: string } | null },
+    marker: { payCode?: { id: string; code: number; label: string } | null } | undefined,
+  ) {
+    const holidayName = holiday.payCode ? payCodeName(holiday.payCode) : "Holiday";
+    const hours = minutesToHoursDecimal(holiday.durationMinutes);
+    const key = `absent:${day}`;
+    const pending = pendingPayCodes.has(key);
+    const replacing = replacesHolidayOn(day);
+    // A code picked before this change, still under the paid holiday.
+    const earlier = !pending && marker?.payCode && marker.payCode.id !== holiday.payCode?.id ? marker.payCode : null;
+    const caption = replacing
+      ? { text: `Saving removes the ${hours} h holiday`, color: "var(--text-error)" }
+      : earlier
+        ? { text: `${payCodeName(earlier)} was picked, but the holiday is still paid`, color: "var(--text-warning)" }
+        : null;
+    const captionLine = caption && (
+      <span className="block truncate" style={{ font: "var(--type-caption1)", color: caption.color }} title={caption.text}>{caption.text}</span>
+    );
+
+    if (!(removesHolidays && canEdit && timecard)) {
+      return (
+        <span className="block min-w-0">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate" style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>{holidayName}</span>
+            {holidayToggle(day)}
+          </span>
+          {captionLine}
+        </span>
+      );
+    }
+    const holidayId = holiday.payCode?.id ?? "";
+    const listed = payCodes.some((pc) => pc.id === holidayId);
+    return (
+      <span className="block min-w-0">
+        <span className="flex min-w-0 items-center gap-2">
+          <select
+            aria-label="Pay code"
+            value={pending ? (pendingPayCodes.get(key) ?? "") : holidayId}
+            onChange={(e) => {
+              const value = e.target.value;
+              // Back to the holiday's own code: nothing to save.
+              if (value === holidayId) {
+                setPendingPayCodes((prev) => { const n = new Map(prev); n.delete(key); return n; });
+              } else {
+                handleAbsentDayPayCodeChange(timecard?.timesheetId ?? null, day, value);
+              }
+              // The code takes the holiday off; a Remove waiting too would do it twice.
+              setPendingHolidayToggles((prev) => { if (!prev.has(day)) return prev; const n = new Set(prev); n.delete(day); return n; });
+            }}
+            className={`ta-field ${grid.ghostSelect}`}
+            style={gridSelectStyle(pending, 168)}
+          >
+            {!listed && holiday.payCode && <option value={holidayId}>{payCodeOption(holiday.payCode)}</option>}
+            <option value="">Absent</option>
+            {payCodes.map((pc) => (
+              <option key={pc.id} value={pc.id}>{payCodeOption(pc)}</option>
+            ))}
+          </select>
+          {!pending && holidayToggle(day)}
+        </span>
+        {captionLine}
+      </span>
+    );
+  }
+
   function handleTogglePremiumWaiver(segmentStart: string, segmentDate: string) {
     setPendingPremiumWaiverToggles((prev) => {
       const n = new Map(prev);
@@ -1969,8 +2044,21 @@ export function TimecardViewer({
   const hasPendingChanges = pendingChangeCount > 0;
   // Whether a day's holiday is removed, as saved.
   const holidayRemovedOn = (day: string) => !!timecard?.holidayRemovals?.some((r) => r.holidayDate === day);
+  // The holiday the day pays, if any (its hours and code).
+  const paidHolidayOn = (day: string) => timecard?.segments.find((s) => {
+    if (s.segmentType !== "HOLIDAY" || s.durationMinutes <= 0) return false;
+    try { return format(parseUtcDate(s.segmentDate), "yyyy-MM-dd") === day; } catch { return false; }
+  });
+  // Another code, or Absent, picked on a paid holiday: saving takes the
+  // holiday off (12/09), as Remove does.
+  const replacesHolidayOn = (day: string) => {
+    if (!pendingPayCodes.has(`absent:${day}`)) return false;
+    const holiday = paidHolidayOn(day);
+    return !!holiday && !holidayRemovedOn(day) && pendingPayCodes.get(`absent:${day}`) !== holiday.payCode?.id;
+  };
   // Holidays being removed (not restored) on Save: each needs a reason.
-  const removingHolidays = [...pendingHolidayToggles].some((day) => !holidayRemovedOn(day));
+  const removingHolidays = [...pendingHolidayToggles].some((day) => !holidayRemovedOn(day))
+    || [...pendingPayCodes.keys()].some((key) => key.startsWith("absent:") && replacesHolidayOn(key.slice(7)));
   // A supervisor's changes all go to HR with a reason; HR's need one for a
   // changed or removed punch, or a removed holiday.
   const needsReason = canSend ? hasPendingChanges : pendingPunchEdits.size > 0 || pendingDeletions.length > 0 || removingHolidays;
@@ -2155,7 +2243,8 @@ export function TimecardViewer({
             const segDate = key.slice(7);
             // Skip: addManualHoursEntry will handle the pay code for this day
             if (pendingHoursEntries.some((e) => e.dayKey === segDate)) continue;
-            ops.push({ run: setAbsentDayPayCode({ timesheetId, segmentDate: segDate, payCodeId: payCodeId || null }), saved: dropKey(setPendingPayCodes, key) });
+            // The reason goes with it: on a paid holiday the change removes the holiday.
+            ops.push({ run: setAbsentDayPayCode({ timesheetId, segmentDate: segDate, payCodeId: payCodeId || null, ...(reason ? { reason } : {}) }), saved: dropKey(setPendingPayCodes, key) });
           } else {
             ops.push({ run: setSegmentPayCode({ segmentId: key, payCodeId: payCodeId || null }), saved: dropKey(setPendingPayCodes, key) });
           }
@@ -3719,6 +3808,13 @@ export function TimecardViewer({
                                   const isMarker = !!workSeg && workSeg.durationMinutes === 0;
                                   const dayStr = format(day, "yyyy-MM-dd");
 
+                                  // A paid holiday with no other hours: the holiday's code,
+                                  // before any code picked on the day (12/09).
+                                  const paidHoliday = daySegments.find((s) => s.segmentType === "HOLIDAY" && s.durationMinutes > 0);
+                                  if (paidHoliday && (!workSeg || isMarker)) {
+                                    return holidayCodeCell(dayStr, paidHoliday, isMarker ? workSeg : undefined);
+                                  }
+
                                   // Missed-punch day: past day with punches but no work segments and no marker.
                                   // Excludes today — an open clock-in (still working) is not a missed punch.
                                   // Punches only waiting for HR are not on the timecard yet: no missed punch, so no Absent.
@@ -3789,22 +3885,6 @@ export function TimecardViewer({
                                     return dayMarker?.payCode
                                       ? <span style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>{payCodeName(dayMarker.payCode)}</span>
                                       : null;
-                                  }
-
-                                  // Holiday day: the holiday's pay code, read only (the rule
-                                  // pays it), with its Remove control for HR and payroll.
-                                  if (!workSeg) {
-                                    const holidaySeg = daySegments.find((s) => s.segmentType === "HOLIDAY" && s.durationMinutes > 0);
-                                    if (holidaySeg) {
-                                      return (
-                                        <span className="flex min-w-0 items-center gap-2">
-                                          <span className="min-w-0 truncate" style={{ font: "var(--type-body2)", color: "var(--text-secondary)" }}>
-                                            {holidaySeg.payCode ? payCodeName(holidaySeg.payCode) : "Holiday"}
-                                          </span>
-                                          {holidayToggle(dayStr)}
-                                        </span>
-                                      );
-                                    }
                                   }
 
                                   // Working day with no segments yet (open punch today, or future day).
