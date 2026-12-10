@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
-const { fn, addManualPunches, ensureTimesheet, submitTimecardEdits, withdrawTimecardEdit, decideTimesheetEdits, setHolidayRemoved } = vi.hoisted(() => ({
+const { fn, addManualPunches, ensureTimesheet, submitTimecardEdits, withdrawTimecardEdit, decideTimesheetEdits, setHolidayRemoved, setAbsentDayPayCode } = vi.hoisted(() => ({
+  setAbsentDayPayCode: vi.fn(async (_input: unknown) => ({ success: true, data: { success: true } })),
   fn: () => vi.fn(async () => ({ success: true, data: {} })),
   setHolidayRemoved: vi.fn(async () => ({ success: true, data: { success: true } })),
   addManualPunches: vi.fn(async () => ({ success: true, data: undefined })),
@@ -15,7 +16,7 @@ vi.mock("@/actions/timecard-edit.actions", () => ({ submitTimecardEdits, withdra
 vi.mock("@/actions/punch.actions", () => ({ correctPunch: fn(), deletePunch: fn() }));
 vi.mock("@/actions/timesheet.actions", () => ({ toggleMealWaiver: fn(), toggleMealPremiumWaiver: fn(), setHolidayRemoved, authorizeTimecardOt: fn(), recalculateSegmentsAdmin: fn() }));
 vi.mock("@/actions/timecard-entry.actions", () => ({ removePayrollLeaveEntry: fn(), getLeaveTypesForTimecard: vi.fn(async () => ({ success: true, data: [] })), saveTimesheetNote: fn(), addManualPunchPair: fn(), addManualPunches, deleteManualPunchPair: fn(), addManualHoursEntry: fn() }));
-vi.mock("@/actions/pay-code.actions", () => ({ setSegmentPayCode: fn(), setSegmentPayBucket: fn(), setAbsentDayPayBucket: fn(), setAbsentDayPayCode: fn() }));
+vi.mock("@/actions/pay-code.actions", () => ({ setSegmentPayCode: fn(), setSegmentPayBucket: fn(), setAbsentDayPayBucket: fn(), setAbsentDayPayCode }));
 vi.mock("@/actions/reason-code.actions", () => ({ setDayReasonCode: fn() }));
 vi.mock("@/actions/timecard.actions", () => ({ ensureTimesheet }));
 vi.mock("@/components/payroll/add-timecard-entry", () => ({ AddTimecardEntry: () => null }));
@@ -538,6 +539,48 @@ describe("a supervisor whose changes go to HR", { timeout: 20_000 }, () => {
     // Putting a holiday back needs no reason.
     fireEvent.click(screen.getByText("Save changes"));
     await vi.waitFor(() => expect(setHolidayRemoved).toHaveBeenCalledWith({ timesheetId: "t1", holidayDate: "2026-10-14", remove: false }));
+  });
+
+  // 12/09: Gaudy Olivero Javier's Thanksgiving was set to Unpaid time off with
+  // the Code dropdown; the holiday stayed paid under a row that read otherwise.
+  const utoMarker = { ...tuesdayWork, id: "m1", segmentType: "LEAVE", startTime: "2026-10-14T00:00:00.000Z", endTime: "2026-10-14T00:00:00.000Z", durationMinutes: 0, segmentDate: "2026-10-14T00:00:00.000Z", isPaid: false, payCode: { id: "pcUto", code: 13, label: "Unpaid time off" } };
+
+  it("shows the paid holiday, not a code picked on the day before, and says the holiday is still paid", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true, holidays: false, segments: [tuesdayWork, wednesdayHoliday, utoMarker] });
+    const wed = row(/Wed, Oct 14/);
+    expect(wed.textContent).toMatch(/Holiday/);
+    expect(wed.textContent).toMatch(/Unpaid time off was picked, but the holiday is still paid/);
+  });
+
+  it("takes the holiday off with a code picked in its place, with the reason typed", async () => {
+    at("2026-10-15T16:00:00Z");
+    setAbsentDayPayCode.mockClear();
+    renderSup({ hr: true, segments: [tuesdayWork, wednesdayHoliday] });
+    const code = within(row(/Wed, Oct 14/)).getByLabelText("Pay code") as HTMLSelectElement;
+    expect(code.value).toBe("pcHol");
+
+    fireEvent.change(code, { target: { value: "pc0" } });
+    expect(row(/Wed, Oct 14/).textContent).toMatch(/Saving removes the 8\.00 h holiday/);
+    // Remove would do it twice.
+    expect(within(row(/Wed, Oct 14/)).queryByRole("button", { name: /^Remove/ })).toBeNull();
+
+    fireEvent.click(screen.getByText("Save changes"));
+    expect(setAbsentDayPayCode).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Reason for the changes"), { target: { value: "Rehired under 90 days" } });
+    fireEvent.click(screen.getByText("Save changes"));
+    await vi.waitFor(() => expect(setAbsentDayPayCode).toHaveBeenCalledWith({ timesheetId: "t1", segmentDate: "2026-10-14", payCodeId: "pc0", reason: "Rehired under 90 days" }));
+  });
+
+  it("picking the holiday's own code again leaves nothing to save", () => {
+    at("2026-10-15T16:00:00Z");
+    renderSup({ hr: true, segments: [tuesdayWork, wednesdayHoliday] });
+    const code = within(row(/Wed, Oct 14/)).getByLabelText("Pay code") as HTMLSelectElement;
+    fireEvent.change(code, { target: { value: "" } });
+    expect(row(/Wed, Oct 14/).textContent).toMatch(/Saving removes the 8\.00 h holiday/);
+    fireEvent.change(code, { target: { value: "pcHol" } });
+    expect(row(/Wed, Oct 14/).textContent).not.toMatch(/Saving removes/);
+    expect(within(row(/Wed, Oct 14/)).getByRole("button", { name: "Remove" })).not.toBeNull();
   });
 
   it("shows hours entered with Add time without clock times, and no meal to waive", () => {

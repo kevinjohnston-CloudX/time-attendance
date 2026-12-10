@@ -8,6 +8,7 @@ import { reconcileLeaveDeductions, reconcileSalarySegmentDeduction } from "@/lib
 import { openClockInOnDay, shiftClockIn } from "@/lib/engines/shift-clock-in";
 import { assertPayCodeAllowed } from "@/lib/pay-code-availability";
 import { noteTimecardChange } from "@/lib/timecards/change-note";
+import { holidayPayCodeFor, putHolidayBackFor, recalculate, takeHolidayOffFor } from "@/lib/timecards/holiday-replaced";
 
 /** A note on the day for a pay code set or cleared on it (change-note). */
 async function notePayCode(timesheetId: string, day: string, actorId: string | null | undefined, payCodeId: string | null) {
@@ -431,12 +432,14 @@ const setAbsentDayPayCodeSchema = z.object({
   timesheetId: z.string(),
   segmentDate: z.string(), // "YYYY-MM-DD"
   payCodeId: z.string().nullable(),
+  /** Why, when the change takes a holiday off: typed with the save. */
+  reason: z.string().trim().max(500).optional(),
 });
 
 export const setAbsentDayPayCode = withRBAC(
   TIMECARD_EDITORS,
   async (ctx, input: z.infer<typeof setAbsentDayPayCodeSchema>) => {
-    const { timesheetId, segmentDate, payCodeId } = setAbsentDayPayCodeSchema.parse(input);
+    const { timesheetId, segmentDate, payCodeId, reason } = setAbsentDayPayCodeSchema.parse(input);
     await editableTimesheetInScope(ctx, timesheetId);
     if (payCodeId) await assertOwnPayCode(payCodeId, ctx.tenantId);
     const date = new Date(segmentDate + "T00:00:00.000Z");
@@ -448,6 +451,26 @@ export const setAbsentDayPayCode = withRBAC(
       const { employeeId } = await db.timesheet.findUniqueOrThrow({ where: { id: timesheetId }, select: { employeeId: true } });
       await assertPayCodeAllowed(employeeId, payCodeId);
     }
+
+    // On a holiday (12/09): the holiday's own code puts a removed holiday
+    // back, and leaves a paid one as it is; any other code, or Absent, takes
+    // the holiday off, so no holiday is paid under a day that reads otherwise.
+    const holidayCode = await holidayPayCodeFor(timesheetId);
+    if (payCodeId && payCodeId === holidayCode) {
+      if (await putHolidayBackFor(ctx, { timesheetId, day: segmentDate })) {
+        if (existing) await db.workSegment.delete({ where: { id: existing.id } });
+        await recalculate(timesheetId);
+        return { success: true };
+      }
+    }
+    const label = payCodeId ? (await db.payCode.findUnique({ where: { id: payCodeId }, select: { label: true } }))?.label ?? "Another code" : "Absent";
+    const holidayRemoved = !(payCodeId && payCodeId === holidayCode)
+      && await takeHolidayOffFor(ctx, { timesheetId, day: segmentDate, entry: label, reason });
+    // The holiday's hours go when the day is worked out again, once the code is on it.
+    const done = async () => {
+      if (holidayRemoved) await recalculate(timesheetId);
+      return { success: true };
+    };
 
     if (!payCodeId) {
       if (existing) {
@@ -470,7 +493,7 @@ export const setAbsentDayPayCode = withRBAC(
         await db.punch.update({ where: { id: loneClockIn }, data: { payCodeId: null } });
       }
       if (existing?.payCodeId) await notePayCode(timesheetId, segmentDate, ctx.employeeId, null);
-      return { success: true };
+      return done();
     }
 
     if (existing) {
@@ -531,6 +554,6 @@ export const setAbsentDayPayCode = withRBAC(
     }
     if (payCodeId !== (existing?.payCodeId ?? null)) await notePayCode(timesheetId, segmentDate, ctx.employeeId, payCodeId);
 
-    return { success: true };
+    return done();
   }
 );

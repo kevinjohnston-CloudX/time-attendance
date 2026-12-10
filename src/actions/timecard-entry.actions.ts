@@ -31,6 +31,7 @@ import { byPunchTime } from "@/lib/utils/punch-order";
 import { assertNoNewLunchOutsideShift } from "@/lib/utils/lunch-order";
 import { overlapMessage, sameTimeMessage, TYPED_TWICE } from "@/lib/timecards/punch-conflict";
 import { assertTimecardLeaveCovered } from "@/lib/services/leave.service";
+import { assertMayTakeHolidayOff, holidayPayCodeFor, isTimeOffCode, putHolidayBackFor, recalculate, takeHolidayOffFor } from "@/lib/timecards/holiday-replaced";
 
 /** A pay code by its name, for a change note. */
 async function payCodeLabel(payCodeId: string | null | undefined): Promise<string | null> {
@@ -199,6 +200,13 @@ export const addManualPunchPair = withRBAC(
       });
       effectivePayCodeId = absentMarker?.payCodeId ?? ruleSet.defaultPayCodeId ?? null;
     }
+    // Time off added on a paid holiday (PTO under Add time) takes its place:
+    // the holiday comes off rather than paying twice (12/09). Refused before
+    // anything is saved for someone who can't remove a holiday.
+    const timeOffEntry = effectivePayCodeId && await isTimeOffCode(effectivePayCodeId)
+      ? (await payCodeLabel(effectivePayCodeId)) ?? "Time off"
+      : null;
+    if (timeOffEntry) await assertMayTakeHolidayOff(ctx, { timesheetId, day: entryDate, entry: timeOffEntry });
 
     await db.$transaction(async (tx) => {
       const punchIn = await tx.punch.create({
@@ -250,6 +258,7 @@ export const addManualPunchPair = withRBAC(
       return punchIn;
     });
 
+    if (timeOffEntry) await takeHolidayOffFor(ctx, { timesheetId, day: entryDate, entry: timeOffEntry, reason });
     await rebuildSegments(timesheetId, ruleSet);
     const code = await payCodeLabel(payCodeId);
     await noteTimecardChange({ timesheetId, day: entryDate, actorId, change: `Added ${clockAt(inDate, tz)} to ${clockAt(outDate, tz)}${code ? ` as ${code}` : ""}`, note: reason });
@@ -420,6 +429,9 @@ export const addPayrollLeaveEntry = withRBAC(
     }
 
     const leaveDate = new Date(date + "T00:00:00.000Z");
+    const type = await db.leaveType.findUnique({ where: { id: leaveTypeId }, select: { name: true } });
+    const entry = `${hoursLabel(hours)} ${type?.name ?? "time off"}`;
+    await assertMayTakeHolidayOff(ctx, { timesheetId, day: date, entry });
 
     const requests = await db.$transaction((tx) =>
       createTimecardLeave(
@@ -437,10 +449,11 @@ export const addPayrollLeaveEntry = withRBAC(
       ),
     );
 
-    const placed: string[] = [];
+    // Leave on a paid holiday takes its place: the holiday comes off (12/09).
+    await takeHolidayOffFor(ctx, { timesheetId, day: date, entry, reason: note });
+    const placed: string[] = [timesheetId];
     for (const req of requests) placed.push(...(await syncLeaveSegments(req.id)));
     await recalculateAfterLeave(placed);
-    const type = await db.leaveType.findUnique({ where: { id: leaveTypeId }, select: { name: true } });
     await noteTimecardChange({ timesheetId, day: date, actorId, change: `Added ${hoursLabel(hours)} ${type?.name ?? "time off"}`, note });
     revalidatePath("/payroll/timecards");
   }
@@ -670,6 +683,16 @@ export const addManualHoursEntry = withRBAC(
 
     const minutes = Math.round(hours * 60);
 
+    // On a paid holiday (12/09), anything but hours worked under a worked
+    // code takes the holiday's place, which only HR and payroll may do:
+    // refused before anything is saved. The holiday's own code is not in its
+    // place.
+    const entryCode = await payCodeLabel(payCodeId);
+    const holidayCode = await holidayPayCodeFor(timesheetId);
+    const replacesHoliday = !(payCodeId && payCodeId === holidayCode) && (minutes === 0 || (!!payCodeId && await isTimeOffCode(payCodeId)));
+    const holidayEntry = minutes === 0 ? (entryCode ?? "Absent") : `${hoursLabel(hours)} ${entryCode ?? "time off"}`;
+    if (replacesHoliday) await assertMayTakeHolidayOff(ctx, { timesheetId, day: date, entry: holidayEntry });
+
     // 0-hour entry: create a 0-duration absent-day marker so the pay code
     // appears on the timecard row without contributing any hours.
     // The normal punch/leave-request paths can't handle 0 duration.
@@ -709,8 +732,14 @@ export const addManualHoursEntry = withRBAC(
         entityId: timesheetId,
         changes: { after: { date, hours: 0, payCodeId: payCodeId ?? null, source: "MANUAL_HOURS_PAY_CODE_ONLY" } },
       });
-      const code = await payCodeLabel(payCodeId);
-      await noteTimecardChange({ timesheetId, day: date, actorId, change: code ? `Coded the day ${code}` : "Cleared the day's pay code", note });
+      await noteTimecardChange({ timesheetId, day: date, actorId, change: entryCode ? `Coded the day ${entryCode}` : "Cleared the day's pay code", note });
+
+      // As the Code dropdown (12/09): the holiday's own code puts a removed
+      // holiday back; any other code takes a paid holiday off.
+      const holidayChanged = replacesHoliday
+        ? await takeHolidayOffFor(ctx, { timesheetId, day: date, entry: holidayEntry, reason: note })
+        : await putHolidayBackFor(ctx, { timesheetId, day: date });
+      if (holidayChanged) await recalculate(timesheetId);
 
       revalidatePath("/payroll/timecards");
       return;
@@ -779,7 +808,9 @@ export const addManualHoursEntry = withRBAC(
         ),
       );
 
-      const placed: string[] = [];
+      // Leave on a paid holiday takes its place: the holiday comes off (12/09).
+      if (replacesHoliday) await takeHolidayOffFor(ctx, { timesheetId, day: date, entry: holidayEntry, reason: note });
+      const placed: string[] = [timesheetId];
       for (const req of requests) placed.push(...(await syncLeaveSegments(req.id)));
 
       // If the caller chose a specific pay code (e.g. PTO CARRYOVER vs PTO),
@@ -875,6 +906,9 @@ export const addManualHoursEntry = withRBAC(
         });
       });
 
+      // Time off under a code with no leave type (Unpaid) on a paid holiday
+      // takes its place too; hours worked on the holiday leave it alone.
+      if (replacesHoliday) await takeHolidayOffFor(ctx, { timesheetId, day: date, entry: holidayEntry, reason: note });
       await rebuildSegments(timesheetId, ts.employee.ruleSet);
     }
     const code = await payCodeLabel(payCodeId);
