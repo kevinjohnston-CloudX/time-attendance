@@ -2,7 +2,8 @@
 process.env.TZ = "UTC";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type Seg = { segmentDate: Date; durationMinutes: number; payBucket: string; payCodeId?: string | null };
+// leave: a line from a leave request (segmentType LEAVE), not worked hours.
+type Seg = { segmentDate: Date; durationMinutes: number; payBucket: string; payCodeId?: string | null; leave?: boolean };
 
 const state = vi.hoisted(() => ({
   holidays: [] as { date: Date; observedDate: Date | null; bypassAfterEligibility: boolean }[],
@@ -22,10 +23,10 @@ vi.mock("@/lib/db", () => ({
     holidayRemoval: { findMany: async () => state.removed },
     workSegment: {
       // The holiday's own timecard, or (by employee) the person's other ones.
-      findMany: async (args: { where: { timesheet?: unknown; segmentDate?: { in: Date[] } } }) =>
+      findMany: async (args: { where: { timesheet?: unknown; segmentType?: string; segmentDate?: { in: Date[] } } }) =>
         args.where.timesheet
           ? state.other.filter((s) => args.where.segmentDate!.in.some((d) => d.getTime() === s.segmentDate.getTime()))
-          : state.own,
+          : state.own.filter((s) => !!s.leave === (args.where.segmentType === "LEAVE")),
       createMany: async ({ data }: { data: typeof state.created }) => {
         state.created.push(...data);
         return { count: data.length };
@@ -220,6 +221,61 @@ describe("holiday hours", () => {
       state.otherPunches = [{ roundedTime: new Date("2027-01-04T13:00:00Z"), payCodeId: "fmla" }];
 
       expect((await credit("2026-12-20", "2027-01-02")).size).toBe(0);
+    });
+  });
+
+  // 12/08: PTO the day before or after counted when added with Add time, but
+  // not when it came from a leave request.
+  describe("leave requests around the holiday (12/08)", () => {
+    const requested = (d: string, code = "pto", mins = 480): Seg => ({ ...work(d, mins), payBucket: "PTO", payCodeId: code, leave: true });
+
+    it("a PTO request for the day before counts as the day worked", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-07T15:00:00Z"));
+      state.holidays = [holiday("2026-11-26")];
+      state.own = [requested("2026-11-25"), work("2026-11-27")];
+
+      expect([...(await credit("2026-11-22", "2026-12-05"))]).toEqual(["2026-11-26"]);
+    });
+
+    it("a requested unpaid code (FMLA) still does not", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-07T15:00:00Z"));
+      state.holidays = [holiday("2026-11-26")];
+      state.offCodes = ["fmla"];
+      state.own = [requested("2026-11-25", "fmla"), work("2026-11-27")];
+
+      expect((await credit("2026-11-22", "2026-12-05")).size).toBe(0);
+    });
+
+    it("a PTO request on the next timecard counts as the work day after", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2027-01-05T15:00:00Z"));
+      state.holidays = [holiday("2027-01-01")];
+      state.own = [work("2026-12-31")];
+      state.other = [requested("2027-01-04")];
+
+      expect([...(await credit("2026-12-20", "2027-01-02"))]).toEqual(["2027-01-01"]);
+    });
+
+    it("meets the scheduled-hours share with requested PTO", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-07T15:00:00Z"));
+      state.holidays = [holiday("2026-11-26")];
+      state.own = [requested("2026-11-25", "pto", 300), work("2026-11-27")];
+      const half = { ...US_RULE, requireScheduledHoursPct: true, requireScheduledHoursPctValue: 50 };
+
+      expect([...(await credit("2026-11-22", "2026-12-05", half))]).toEqual(["2026-11-26"]);
+    });
+
+    it("leave on the holiday itself is not work on it", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-07T15:00:00Z"));
+      state.holidays = [holiday("2026-11-26")];
+      state.own = [work("2026-11-25"), requested("2026-11-26"), work("2026-11-27")];
+      const notWorking = { ...US_RULE, mustNotWorkOnHoliday: true };
+
+      expect([...(await credit("2026-11-22", "2026-12-05", notWorking))]).toEqual(["2026-11-26"]);
     });
   });
 

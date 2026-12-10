@@ -2161,15 +2161,31 @@ export async function syncHolidayCredits(
     }
   }
 
+  // Paid leave from a leave request counts as a day worked, as PTO put on
+  // with Add time already did: a PTO request for the day before Thanksgiving
+  // lost the holiday while the same hours added on the timecard kept it
+  // (12/08). Only for the checks on other days: leave on the holiday itself
+  // is not work on the holiday.
+  const qualifyingMinsByDay = new Map(workedMinsByDay);
+  const leaveSegs = await db.workSegment.findMany({
+    where: { timesheetId, segmentType: "LEAVE", isPaid: true, leaveRequestId: { not: null }, durationMinutes: { gt: 0 } },
+    select: { segmentDate: true, durationMinutes: true, payCodeId: true },
+  });
+  for (const seg of leaveSegs) {
+    if (seg.payCodeId && offCodes.has(seg.payCodeId)) continue;
+    const ds = format(seg.segmentDate, "yyyy-MM-dd");
+    qualifyingMinsByDay.set(ds, (qualifyingMinsByDay.get(ds) ?? 0) + seg.durationMinutes);
+  }
+
   // Minimum period check
-  const totalWorkedMins = [...workedMinsByDay.values()].reduce((a, b) => a + b, 0);
+  const totalWorkedMins = [...qualifyingMinsByDay.values()].reduce((a, b) => a + b, 0);
   if (rule.minPeriodMinutes > 0 && totalWorkedMins < rule.minPeriodMinutes) return paidDays;
 
   // Days with any activity (for requireDayBefore/After checks)
   const punchedDays  = new Set(
     punches.filter((p) => !(p.payCodeId && offCodes.has(p.payCodeId))).map((p) => localDateOf(p.roundedTime)),
   );
-  const activityDays = new Set([...punchedDays, ...workedMinsByDay.keys()]);
+  const activityDays = new Set([...punchedDays, ...qualifyingMinsByDay.keys()]);
 
   // Shift duration for SCHEDULED_HOURS credit (fallback to rule's creditMinutes if no shift)
   let shiftDurationMins = rule.creditMinutes;
@@ -2216,7 +2232,7 @@ export async function syncHolidayCredits(
   // scheduled hours on the given day.
   function meetsScheduledHoursPct(ds: string): boolean {
     if (!rule.requireScheduledHoursPct || shiftDurationMins <= 0) return true;
-    const worked = workedMinsByDay.get(ds) ?? minsOutsidePeriod.get(ds) ?? 0;
+    const worked = qualifyingMinsByDay.get(ds) ?? minsOutsidePeriod.get(ds) ?? 0;
     return worked / shiftDurationMins >= rule.requireScheduledHoursPctValue / 100;
   }
 
@@ -2235,7 +2251,7 @@ export async function syncHolidayCredits(
     const minMins = Math.round(rule.requireDaysWorkedMinDailyHours * 60);
 
     let count = 0;
-    for (const [ds, mins] of workedMinsByDay) {
+    for (const [ds, mins] of qualifyingMinsByDay) {
       if (ds < windowStartStr || ds > windowEndStr) continue;
       if (rule.excludedWeekDays.includes(new Date(ds + "T12:00:00.000Z").getUTCDay())) continue;
       if (minMins > 0 && mins < minMins) continue;
@@ -2296,7 +2312,7 @@ export async function syncHolidayCredits(
     if (windowStartDate > windowEndDate) return baseCreditMins; // no valid window → full credit
 
     const workDays = shift ? shift.workDays : [1, 2, 3, 4, 5];
-    const dayMinsMap = rule.prorateExcludeOt ? regMinsByDay : workedMinsByDay;
+    const dayMinsMap = rule.prorateExcludeOt ? regMinsByDay : qualifyingMinsByDay;
     let scheduledDays = 0;
     let totalMins = 0;
     const d = new Date(windowStartDate);
@@ -2588,9 +2604,13 @@ async function workOutsidePeriod(
       where: {
         timesheet: { employeeId },
         timesheetId: { not: timesheetId },
-        segmentType: "WORK",
         isPaid: true,
         segmentDate: { in: sorted.map((day) => new Date(day + "T00:00:00.000Z")) },
+        // Worked hours, and paid leave from a leave request (12/08).
+        OR: [
+          { segmentType: "WORK" },
+          { segmentType: "LEAVE", leaveRequestId: { not: null }, durationMinutes: { gt: 0 } },
+        ],
       },
       select: { segmentDate: true, durationMinutes: true, payCodeId: true },
     }),
